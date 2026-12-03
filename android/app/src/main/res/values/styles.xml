@@ -1,0 +1,10 @@
+<resources>
+    <style name="Theme.Dekta" parent="android:style/Theme.Material.NoActionBar">
+        <item name="android:windowBackground">#080E1D</item>
+        <item name="android:colorAccent">#75F8F1</item>
+        <item name="android:windowActionModeOverlay">true</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:windowLightNavigationBar">false</item>
+        <item name="android:windowOptOutEdgeToEdgeEnforcement">false</item>
+    </style>
+</resources>

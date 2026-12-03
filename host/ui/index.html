@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Dekta</title>
+  <link rel="stylesheet" href="style.css">
+  <script type="module" src="app.js"></script>
+</head>
+<body>
+  <main>
+    <header class="brand">
+      <svg viewBox="0 0 48 48" class="mark" aria-hidden="true"><path d="M13 12h10q11 0 11 12t-11 12H13zm6 6v12h4q5 0 5-6t-5-6z"/><path d="M34 10h4v4h-4z"/></svg>
+      <h1>Dekta</h1>
+      <span id="status" class="dot" role="status" aria-label="Ready"></span>
+    </header>
+
+    <section class="glass" aria-labelledby="device-title">
+      <div class="row">
+        <h2 id="device-title">Paired devices</h2>
+        <div class="pair-controls">
+          <button type="button" id="pair-usb" aria-label="Pair over USB" title="Pair over USB">USB</button>
+          <button type="button" id="pair" class="gel icon" aria-label="Pair over LAN" title="Pair over LAN">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+          </button>
+        </div>
+      </div>
+      <div id="devices" class="devices"></div>
+    </section>
+
+    <section class="glass" aria-label="Host settings">
+      <form id="settings">
+        <label class="row setting">Start with Windows <input type="checkbox" id="startup" role="switch"></label>
+        <div class="row setting">
+          <label for="port">Port</label>
+          <span class="port"><input id="port" type="number" min="1024" max="65535" step="1" required><button type="submit" class="gel">Apply</button></span>
+        </div>
+      </form>
+    </section>
+    <p id="error" role="alert" hidden></p>
+  </main>
+
+  <dialog id="pairing">
+    <div class="row"><h2 id="pair-title">Pair phone</h2><button id="close-pairing" class="icon" aria-label="Close">×</button></div>
+    <p id="pair-progress" role="status" hidden></p>
+    <img id="qr" alt="Pairing QR">
+    <div id="candidate" hidden>
+      <p id="candidate-name"></p>
+      <div class="row"><button type="button" id="deny">Deny</button><button type="button" id="allow" class="gel">Approve</button></div>
+    </div>
+    <p id="pair-error" role="alert" hidden></p>
+    <button type="button" id="pair-retry" class="gel" hidden>Retry</button>
+  </dialog>
+</body>
+</html>

@@ -1,0 +1,7 @@
+host/target/
+host/gen/
+android/.gradle/
+android/.kotlin/
+android/.idea/
+android/**/build/
+android/local.properties
