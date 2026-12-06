@@ -3,6 +3,7 @@ use crate::{
     wire::{self, Action, Audio, Event, Inbound, NowPlaying, Pairing, Request, Stats},
 };
 use anyhow::{Context, Result, bail, ensure};
+use base64::{Engine as _, engine::general_purpose::STANDARD};
 use futures_util::{SinkExt, StreamExt};
 use mdns_sd::{ServiceDaemon, ServiceInfo};
 use rustls::pki_types::{PrivateKeyDer, PrivatePkcs8KeyDer};
@@ -29,10 +30,19 @@ use tokio_rustls::{TlsAcceptor, server::TlsStream};
 use tokio_tungstenite::{
     WebSocketStream,
     tungstenite::{
-        Message,
+        Message, Utf8Bytes,
         handshake::server::{ErrorResponse, Request as Upgrade, Response},
         protocol::WebSocketConfig,
     },
+};
+use windows::{
+    Win32::{
+        Foundation::{HLOCAL, LocalFree},
+        Security::Cryptography::{
+            CRYPT_INTEGER_BLOB, CRYPTPROTECT_UI_FORBIDDEN, CryptProtectData, CryptUnprotectData,
+        },
+    },
+    core::PWSTR,
 };
 
 const SERVICE: &str = "_dekta._tcp.local.";
@@ -47,6 +57,10 @@ struct Device {
     secret: String,
 }
 
+fn default_close_to_tray() -> bool {
+    true
+}
+
 #[derive(Clone, Deserialize, Serialize)]
 struct Config {
     id: String,
@@ -54,6 +68,10 @@ struct Config {
     key: String,
     port: u16,
     devices: Vec<Device>,
+    #[serde(default = "default_close_to_tray")]
+    close_to_tray: bool,
+    #[serde(default)]
+    tray_notice_shown: bool,
 }
 
 struct Invitation {
@@ -94,11 +112,29 @@ pub struct DeviceView {
 #[derive(Serialize)]
 pub struct View {
     pub port: u16,
-    startup: bool,
-    paused: bool,
+    pub(crate) startup: bool,
+    pub(crate) close_to_tray: bool,
+    pub(crate) paused: bool,
+    host_name: String,
+    ips: Vec<String>,
+    connected: usize,
+    fingerprint: String,
     devices: Vec<DeviceView>,
     candidate: Option<DeviceView>,
     pub error: Option<String>,
+}
+
+/// A broadcast event serialized once and shared by every connected phone.
+struct Broadcast {
+    text: Utf8Bytes,
+}
+
+impl Broadcast {
+    fn new(event: Event) -> Arc<Self> {
+        Arc::new(Self {
+            text: event.json().into(),
+        })
+    }
 }
 
 #[derive(Default)]
@@ -121,7 +157,7 @@ pub struct Host {
     listener: Mutex<Option<Listener>>,
     configure_lock: Mutex<()>,
     snapshot: Mutex<Snapshot>,
-    events: broadcast::Sender<Event>,
+    events: broadcast::Sender<Arc<Broadcast>>,
     permissions: watch::Sender<u64>,
     pub listeners: AtomicUsize,
     pub wake: Notify,
@@ -149,6 +185,72 @@ fn random_hex<const N: usize>() -> Result<String> {
 
 fn digest(bytes: &[u8]) -> String {
     hex::encode(Sha256::digest(bytes))
+}
+
+const PROTECTED_KEY_PREFIX: &str = "dpapi:";
+
+/// Encrypts the TLS private key for the current Windows user with DPAPI, so
+/// host.json on its own is not enough to impersonate the host.
+fn protect_key(key: &str) -> Result<String> {
+    let input = CRYPT_INTEGER_BLOB {
+        cbData: u32::try_from(key.len())?,
+        pbData: key.as_ptr() as *mut u8,
+    };
+    let mut output = CRYPT_INTEGER_BLOB::default();
+    unsafe {
+        CryptProtectData(
+            &input,
+            None,
+            None,
+            None,
+            None,
+            CRYPTPROTECT_UI_FORBIDDEN,
+            &mut output,
+        )
+        .context("Could not protect host key")?;
+        Ok(format!(
+            "{PROTECTED_KEY_PREFIX}{}",
+            STANDARD.encode(blob_bytes(&output))
+        ))
+    }
+}
+
+/// Returns the plain hex key. Settings saved before DPAPI protection are plain
+/// hex already and are returned unchanged so they can be migrated by the caller.
+fn unprotect_key(stored: &str) -> Result<String> {
+    let Some(encoded) = stored.strip_prefix(PROTECTED_KEY_PREFIX) else {
+        return Ok(stored.to_owned());
+    };
+    let protected = STANDARD
+        .decode(encoded)
+        .context("Invalid protected host key")?;
+    let input = CRYPT_INTEGER_BLOB {
+        cbData: u32::try_from(protected.len())?,
+        pbData: protected.as_ptr() as *mut u8,
+    };
+    let mut output = CRYPT_INTEGER_BLOB::default();
+    unsafe {
+        CryptUnprotectData(
+            &input,
+            None::<*mut PWSTR>,
+            None,
+            None,
+            None,
+            CRYPTPROTECT_UI_FORBIDDEN,
+            &mut output,
+        )
+        .context("Could not unprotect host key")?;
+        String::from_utf8(blob_bytes(&output)).context("Invalid host key")
+    }
+}
+
+/// Copies a DPAPI output blob and releases the LocalAlloc memory behind it.
+unsafe fn blob_bytes(blob: &CRYPT_INTEGER_BLOB) -> Vec<u8> {
+    let bytes = unsafe { std::slice::from_raw_parts(blob.pbData, blob.cbData as usize) }.to_vec();
+    unsafe {
+        let _ = LocalFree(Some(HLOCAL(blob.pbData as *mut core::ffi::c_void)));
+    }
+    bytes
 }
 
 fn save(path: &Path, config: &Config) -> Result<()> {
@@ -182,25 +284,31 @@ impl Host {
     pub fn open(dir: PathBuf) -> Result<Arc<Self>> {
         fs::create_dir_all(&dir)?;
         let path = dir.join("host.json");
-        let config = match fs::read(&path) {
+        let mut config = match fs::read(&path) {
             Ok(bytes) => serde_json::from_slice(&bytes).context("Invalid host settings")?,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                 let identity = rcgen::generate_simple_self_signed(vec!["dekta.local".into()])?;
-                let config = Config {
+                Config {
                     id: random_hex::<16>()?,
                     certificate: hex::encode(identity.cert.der()),
                     key: hex::encode(identity.signing_key.serialize_der()),
                     devices: Vec::new(),
                     port: wire::PORT,
-                };
-                save(&path, &config)?;
-                config
+                    close_to_tray: true,
+                    tray_notice_shown: false,
+                }
             }
             Err(error) => return Err(error.into()),
         };
+        // Older settings stored the key as plain hex; convert them in place.
+        let key_hex = unprotect_key(&config.key)?;
+        if !config.key.starts_with(PROTECTED_KEY_PREFIX) {
+            config.key = protect_key(&key_hex)?;
+            save(&path, &config)?;
+        }
         let der = hex::decode(&config.certificate)?;
         let fingerprint = digest(&der);
-        let key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(hex::decode(&config.key)?));
+        let key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(hex::decode(&key_hex)?));
         let tls = rustls::ServerConfig::builder_with_provider(Arc::new(
             rustls::crypto::ring::default_provider(),
         ))
@@ -282,7 +390,12 @@ impl Host {
         }
     }
 
-    pub fn configure(self: &Arc<Self>, port: u16, startup: bool) -> Result<()> {
+    pub fn configure(
+        self: &Arc<Self>,
+        port: u16,
+        startup: bool,
+        close_to_tray: bool,
+    ) -> Result<()> {
         let _guard = lock(&self.configure_lock);
         ensure!(port >= 1024, "Port must be 1024–65535");
         let original = lock(&self.config).port;
@@ -294,6 +407,7 @@ impl Host {
         }
         if let Err(error) = self.update_config(|config| {
             config.port = port;
+            config.close_to_tray = close_to_tray;
             Ok(())
         }) {
             if startup != old_startup {
@@ -320,11 +434,28 @@ impl Host {
         Ok(())
     }
 
+    pub fn close_to_tray(&self) -> bool {
+        lock(&self.config).close_to_tray
+    }
+
+    pub fn take_first_tray_notice(&self) -> bool {
+        let mut first = false;
+        let _ = self.update_config(|config| {
+            if !config.tray_notice_shown {
+                config.tray_notice_shown = true;
+                first = true;
+            }
+            Ok(())
+        });
+        first
+    }
+
     pub fn view(&self) -> View {
-        let (port, devices) = {
+        let (port, close_to_tray, devices) = {
             let config = lock(&self.config);
             (
                 config.port,
+                config.close_to_tray,
                 config
                     .devices
                     .iter()
@@ -349,7 +480,12 @@ impl Host {
             devices,
             candidate,
             startup: self.startup.load(Ordering::Acquire),
+            close_to_tray,
             paused: self.paused.load(Ordering::Acquire),
+            host_name: sysinfo::System::host_name().unwrap_or_else(|| "Windows PC".into()),
+            ips: addresses().into_iter().map(|ip| ip.to_string()).collect(),
+            connected: self.listeners.load(Ordering::Acquire),
+            fingerprint: self.fingerprint.clone(),
             error: lock(&self.listener)
                 .is_none()
                 .then(|| "Port unavailable".into()),
@@ -448,7 +584,9 @@ impl Host {
         }
         let mut snapshot = lock(&self.snapshot);
         snapshot.audio.paused = paused;
-        let _ = self.events.send(Event::State(snapshot.audio.clone()));
+        let _ = self
+            .events
+            .send(Broadcast::new(Event::State(snapshot.audio.clone())));
         self.permissions
             .send_modify(|current| *current = current.wrapping_add(1));
         paused
@@ -462,7 +600,7 @@ impl Host {
                 value.paused = self.paused.load(Ordering::Acquire);
                 if snapshot.audio != value {
                     snapshot.audio = value.clone();
-                    let _ = self.events.send(Event::State(value));
+                    let _ = self.events.send(Broadcast::new(Event::State(value)));
                 }
                 return;
             }
@@ -481,7 +619,7 @@ impl Host {
             _ => false,
         };
         if changed {
-            let _ = self.events.send(event);
+            let _ = self.events.send(Broadcast::new(event));
         }
     }
 
@@ -657,7 +795,7 @@ impl Host {
                     time::timeout(Duration::from_secs(3), socket.send(Message::Ping(Vec::new().into()))).await??;
                 }
                 event = events.recv() => match event {
-                    Ok(event) => send(&mut socket, event).await?,
+                    Ok(message) => send_text(&mut socket, message.text.clone()).await?,
                     Err(broadcast::error::RecvError::Lagged(_)) => {
                         for event in self.snapshot() { send(&mut socket, event).await?; }
                     }
@@ -842,11 +980,11 @@ fn error(code: &'static str, message: &'static str, id: Option<String>) -> Event
 }
 
 async fn send(socket: &mut Socket, event: Event) -> Result<()> {
-    time::timeout(
-        Duration::from_secs(3),
-        socket.send(Message::Text(event.json().into())),
-    )
-    .await??;
+    send_text(socket, event.json().into()).await
+}
+
+async fn send_text(socket: &mut Socket, text: Utf8Bytes) -> Result<()> {
+    time::timeout(Duration::from_secs(3), socket.send(Message::Text(text))).await??;
     Ok(())
 }
 
@@ -917,7 +1055,7 @@ mod tests {
             let probe = bind(0)?;
             let port = probe.local_addr()?.port();
             drop(probe);
-            host.configure(port, host.view().startup)?;
+            host.configure(port, host.view().startup, host.view().close_to_tray)?;
             let certificate = hex::decode(&lock(&host.config).certificate)?;
             assert!(phone(port, None).await.is_err());
 
@@ -980,6 +1118,52 @@ mod tests {
                 "unauthorized"
             );
             lock(&host.listener).take();
+            fs::remove_file(dir.join("host.json"))?;
+            fs::remove_dir(dir)?;
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn migrates_plaintext_key_to_dpapi_without_changing_identity() -> Result<()> {
+        tauri::async_runtime::block_on(async {
+            let dir = std::env::temp_dir().join(format!("dekta-test-key-{}", random_hex::<12>()?));
+            fs::create_dir_all(&dir)?;
+            let identity = rcgen::generate_simple_self_signed(vec!["dekta.local".into()])?;
+            let legacy = Config {
+                id: random_hex::<16>()?,
+                certificate: hex::encode(identity.cert.der()),
+                key: hex::encode(identity.signing_key.serialize_der()),
+                devices: Vec::new(),
+                port: wire::PORT,
+                close_to_tray: true,
+                tray_notice_shown: false,
+            };
+            fs::write(dir.join("host.json"), serde_json::to_vec(&legacy)?)?;
+            let fingerprint = digest(&hex::decode(&legacy.certificate)?);
+
+            let host = Host::open(dir.clone())?;
+            assert_eq!(host.fingerprint, fingerprint);
+            let probe = bind(0)?;
+            let port = probe.local_addr()?.port();
+            drop(probe);
+            host.configure(port, host.view().startup, host.view().close_to_tray)?;
+            let qr: Value = serde_json::from_str(&host.new_pairing(None)?)?;
+            assert_eq!(qr["fingerprint"], fingerprint);
+            assert_eq!(qr["host_id"], legacy.id);
+
+            let stored: Config = serde_json::from_slice(&fs::read(dir.join("host.json"))?)?;
+            assert!(stored.key.starts_with(PROTECTED_KEY_PREFIX));
+            assert_ne!(stored.key, legacy.key);
+            assert!(!stored.key.contains(&legacy.key));
+            assert_eq!(unprotect_key(&stored.key)?, legacy.key);
+
+            drop(host);
+            let reopened = Host::open(dir.clone())?;
+            assert_eq!(reopened.fingerprint, fingerprint);
+            assert_eq!(lock(&reopened.config).id, legacy.id);
+            assert_eq!(lock(&reopened.config).key, stored.key);
+            drop(reopened);
             fs::remove_file(dir.join("host.json"))?;
             fs::remove_dir(dir)?;
             Ok(())

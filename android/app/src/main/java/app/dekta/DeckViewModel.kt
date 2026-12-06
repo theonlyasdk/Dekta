@@ -53,11 +53,19 @@ class DeckViewModel(application: Application) : AndroidViewModel(application) {
             connection.link.collect { if (it.status != LinkStatus.Online) pendingToggles.clear() }
         }
         viewModelScope.launch {
-            val saved = runCatching { context.store.data.first()[deckKey]?.let { WireJson.decodeFromString<LocalDeck>(it) } }
-                .onFailure { _notice.value = "Deck could not load" }
-            val initial = saved.getOrNull() ?: LocalDeck()
+            val saved = runCatching {
+                withContext(Dispatchers.Default) {
+                    context.store.data.first()[deckKey]?.let { WireJson.decodeFromString<LocalDeck>(it) }
+                }
+            }.onFailure { error ->
+                if (error is CancellationException) throw error
+                _notice.value = "Deck could not load"
+            }
+            val loaded = saved.getOrNull()
+            val initial = (loaded ?: LocalDeck()).prunedToggles()
             _deck.value = initial
-            if (saved.isSuccess && saved.getOrNull() == null) writes.trySend(initial)
+            connection.setStatsInterval(initial.preferences.updateRate.ms)
+            if (saved.isSuccess && initial != loaded) writes.trySend(initial)
             restart()
             for (value in writes) {
                 try {
@@ -142,7 +150,23 @@ class DeckViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun settings(change: (Preferences) -> Preferences) = mutate { it.copy(preferences = change(it.preferences)) }
+    fun settings(change: (Preferences) -> Preferences) {
+        val next = change(_deck.value?.preferences ?: return)
+        connection.setStatsInterval(next.updateRate.ms)
+        mutate { it.copy(preferences = next) }
+    }
+
+    /** Replaces the current profile's pages with a preset. */
+    fun applyPreset(preset: DeckPreset) = mutate { local ->
+        val id = local.manualProfile ?: local.profiles.first().id
+        local.copy(
+            profiles = local.profiles.map { profile ->
+                if (profile.id == id) profile.copy(pages = preset.pages.map(Page::fresh)) else profile
+            },
+            manualProfile = id,
+            // Keep other profiles' switch states; prune only the tiles this preset replaced.
+        ).prunedToggles()
+    }
 
     fun select(id: String) = mutate { it.copy(manualProfile = id) }
 
@@ -155,17 +179,43 @@ class DeckViewModel(application: Application) : AndroidViewModel(application) {
 
     fun deleteProfile(id: String) = mutate { local ->
         if (local.profiles.size <= 1) local else local.copy(profiles = local.profiles.filterNot { it.id == id },
-            manualProfile = local.manualProfile?.takeUnless { it == id })
+            manualProfile = local.manualProfile?.takeUnless { it == id }).prunedToggles()
     }
 
     fun pages(profileId: String, folders: List<String>, change: (List<Page>) -> List<Page>) = mutate { local ->
         local.copy(profiles = local.profiles.map { profile ->
             if (profile.id == profileId) profile.copy(pages = removeBrokenLinks(updatePages(profile.pages, folders, change))) else profile
-        })
+        }).prunedToggles()
     }
 
     fun tiles(profileId: String, folders: List<String>, pageId: String, change: (List<Tile>) -> List<Tile>) =
         pages(profileId, folders) { pages -> pages.map { if (it.id == pageId) it.copy(tiles = change(it.tiles)) else it } }
+
+    fun moveTileBetweenPages(
+        profileId: String,
+        folders: List<String>,
+        fromPageId: String,
+        toPageId: String,
+        tileId: String,
+        targetTileId: String? = null,
+    ) = pages(profileId, folders) { list ->
+        if (fromPageId == toPageId) return@pages list
+        val moving = list.firstOrNull { it.id == fromPageId }?.tiles?.firstOrNull { it.id == tileId } ?: return@pages list
+        val destCount = list.firstOrNull { it.id == toPageId }?.tiles?.size ?: return@pages list
+        if (destCount >= 96) return@pages list
+        list.map { p ->
+            when (p.id) {
+                fromPageId -> p.copy(tiles = p.tiles.filterNot { it.id == tileId })
+                toPageId -> {
+                    val dest = p.tiles.toMutableList()
+                    val idx = targetTileId?.let { tid -> dest.indexOfFirst { it.id == tid } }?.takeIf { it >= 0 }
+                    if (idx != null) dest.add(idx, moving) else dest.add(moving)
+                    p.copy(tiles = dest)
+                }
+                else -> p
+            }
+        }
+    }
 
     private fun toggle(id: String, value: Boolean) = mutate { it.copy(toggles = it.toggles + (id to value)) }
 

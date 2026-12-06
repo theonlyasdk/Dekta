@@ -18,7 +18,7 @@ enum class Tint(val label: String) {
 
 @Serializable
 enum class Widget(val label: String) {
-    CPU("CPU"), RAM("RAM"), GPU("GPU"), Network("Network"),
+    CPU("CPU"), RAM("RAM"), GPU("GPU"), Network("Network"), Disk("Disk"), Uptime("Uptime"),
 }
 
 @Serializable
@@ -51,6 +51,7 @@ data class Tile(
     val widget: Widget = Widget.CPU,
     val children: List<Page> = emptyList(),
     val destination: String? = null,
+    val vertical: Boolean = true,
 ) {
     fun duplicate(): Tile = copy(id = newId(), children = children.map { page ->
         page.copy(id = newId(), tiles = page.tiles.map(Tile::duplicate))
@@ -108,7 +109,7 @@ data class DeckFile(val v: Int = 1, val profiles: List<Profile>) {
             id(it.id)
             require(it.name.isNotBlank() && it.name.length <= 32 && it.app.length <= 260)
             pages(it.pages, 0)
-            val destinations = pagePaths(it.pages).map { entry -> entry.id }.toSet()
+            val destinations = pageIds(it.pages)
             require(allTiles(it.pages).all { tile -> tile.kind != TileKind.Page || tile.destination in destinations })
         }
         return this
@@ -116,11 +117,52 @@ data class DeckFile(val v: Int = 1, val profiles: List<Profile>) {
 }
 
 @Serializable
+enum class ThemeMode(val label: String) {
+    System("System"), Dark("Dark"), Light("Light"),
+}
+
+@Serializable
+enum class GridDensity(val label: String, val targetDp: Int) {
+    Compact("Compact", 104), Standard("Standard", 126), Large("Large", 156),
+}
+
+@Serializable
+enum class IdleDelay(val label: String, val ms: Long) {
+    Short("30s", 30_000L), Medium("90s", 90_000L), Long("5m", 300_000L),
+}
+
+@Serializable
+enum class HapticStrength(val label: String) {
+    Light("Light"), Crisp("Crisp"),
+}
+
+@Serializable
+enum class UpdateRate(val label: String, val ms: Long) {
+    Fast("1s", 1_000L), Normal("2s", 2_000L), Slow("5s", 5_000L), Relaxed("10s", 10_000L),
+}
+
+@Serializable
 data class Preferences(
     val haptics: Boolean = true,
+    val hapticStrength: HapticStrength = HapticStrength.Crisp,
     val sound: Boolean = false,
+    val autoSwitchProfile: Boolean = true,
+    val confirmPower: Boolean = false,
+    val lockLayout: Boolean = false,
     val keepAwake: Boolean = true,
     val dimIdle: Boolean = false,
+    val idleDelay: IdleDelay = IdleDelay.Medium,
+    val theme: ThemeMode = ThemeMode.System,
+    val dynamicColor: Boolean = true,
+    val oledBlack: Boolean = true,
+    val gridDensity: GridDensity = GridDensity.Standard,
+    val updateRate: UpdateRate = UpdateRate.Fast,
+    val showLabels: Boolean = true,
+    val tileCornerRadiusDp: Int = 24,
+    val tileGapDp: Int = 10,
+    val animations: Boolean = true,
+    val immersive: Boolean = true,
+    val allowPortrait: Boolean = false,
 )
 
 @Serializable
@@ -143,8 +185,47 @@ fun pagePaths(pages: List<Page>, ancestors: List<String> = emptyList(), prefix: 
             }
     }
 
+/** All page IDs, without building the display path of every page. */
+fun pageIds(pages: List<Page>): Set<String> = buildSet {
+    fun walk(level: List<Page>) {
+        for (page in level) {
+            add(page.id)
+            for (tile in page.tiles) if (tile.kind == TileKind.Folder) walk(tile.children)
+        }
+    }
+    walk(pages)
+}
+
+/** Finds one page and stops there, instead of naming every page in the deck. */
+fun pagePath(
+    pages: List<Page>,
+    id: String,
+    ancestors: List<String> = emptyList(),
+    prefix: String = "",
+): PagePath? {
+    for (page in pages) {
+        if (page.id == id) return PagePath(page.id, prefix + page.name, ancestors)
+        for (tile in page.tiles) {
+            if (tile.kind != TileKind.Folder) continue
+            val label = tile.label.ifBlank { "Folder" }
+            pagePath(tile.children, id, ancestors + tile.id, "$prefix$label / ")?.let { return it }
+        }
+    }
+    return null
+}
+
 private fun allTiles(pages: List<Page>): Sequence<Tile> = pages.asSequence().flatMap { page ->
     page.tiles.asSequence().flatMap { sequenceOf(it) + allTiles(it.children) }
+}
+
+fun tileIds(pages: List<Page>): Set<String> = allTiles(pages).map { it.id }.toSet()
+
+/** Drops remembered toggle state for tiles (or whole profiles) that no longer exist. */
+fun LocalDeck.prunedToggles(): LocalDeck {
+    if (toggles.isEmpty()) return this
+    val live = profiles.flatMap { tileIds(it.pages) }.toSet()
+    val kept = toggles.filterKeys { it in live }
+    return if (kept.size == toggles.size) this else copy(toggles = kept)
 }
 
 fun findFolder(pages: List<Page>, id: String): Tile? =
@@ -163,7 +244,7 @@ fun updatePages(pages: List<Page>, folders: List<String>, change: (List<Page>) -
 }
 
 fun removeBrokenLinks(pages: List<Page>): List<Page> {
-    val allowed = pagePaths(pages).map { it.id }.toSet()
+    val allowed = pageIds(pages)
     fun clean(level: List<Page>): List<Page> = level.map { page ->
         page.copy(tiles = page.tiles.filter { it.kind != TileKind.Page || it.destination in allowed }
             .map { it.copy(children = clean(it.children)) })
@@ -171,28 +252,133 @@ fun removeBrokenLinks(pages: List<Page>): List<Page> {
     return clean(pages)
 }
 
+fun tileLabelError(label: String): String? =
+    if (label.isBlank()) "Title can't be blank" else null
+
+/** Trimmed, case-insensitive page-name check; `currentId` is the page being renamed. */
+fun pageNameError(name: String, pages: List<Page>, currentId: String? = null): String? {
+    val trimmed = name.trim()
+    return when {
+        trimmed.isEmpty() -> "Name can't be blank"
+        pages.any { it.id != currentId && it.name.trim().equals(trimmed, ignoreCase = true) } ->
+            "Name already used"
+        else -> null
+    }
+}
+
+data class DeckPreset(val id: String, val name: String, val detail: String, val pages: List<Page>)
+
+fun Page.fresh(): Page = copy(id = newId(), tiles = tiles.map { it.copy(id = newId(), children = it.children.map(Page::fresh)) })
+
+fun starterPages(): List<Page> = starterDeck().first().pages
+
+object DeckPresets {
+    fun all(): List<DeckPreset> = listOf(
+        DeckPreset("starter", "Starter", "Volume, transport and system meters", starterPages()),
+        DeckPreset("media", "Media remote", "Transport, volume fader and now playing", media()),
+        DeckPreset("system", "System monitor", "CPU, RAM, disk, network, uptime and clock", system()),
+        DeckPreset("focus", "Focus", "Clock, now playing, mute and lock", focus()),
+    )
+
+    private fun button(label: String, glyph: Glyph, tint: Tint, action: Action) =
+        Tile(label = label, icon = TileIcon(glyph), tint = tint, action = action)
+    private fun meter(widget: Widget, tint: Tint, cols: Int = 1, rows: Int = 1) = Tile(
+        label = widget.label,
+        icon = TileIcon(
+            when (widget) {
+                Widget.Network -> Glyph.Network
+                Widget.Disk -> Glyph.Monitor
+                Widget.Uptime -> Glyph.Clock
+                else -> Glyph.Chip
+            },
+        ),
+        kind = TileKind.Meter,
+        widget = widget,
+        tint = tint,
+        cols = cols,
+        rows = rows,
+    )
+
+    private fun media() = listOf(Page(name = "Media", tiles = listOf(
+        Tile(label = "Now playing", icon = TileIcon(Glyph.Music), tint = Tint.Amber, kind = TileKind.NowPlaying, cols = 2),
+        button("Previous", Glyph.Previous, Tint.Violet, Action.Media(MediaOperation.Previous)),
+        button("Play / Pause", Glyph.Play, Tint.Violet, Action.Media(MediaOperation.PlayPause)),
+        button("Next", Glyph.Next, Tint.Violet, Action.Media(MediaOperation.Next)),
+        Tile(
+            label = "Volume",
+            icon = TileIcon(Glyph.Audio),
+            cols = 1,
+            rows = 2,
+            kind = TileKind.Fader,
+            action = Action.Volume(VolumeOperation.Set),
+            vertical = true,
+        ),
+        Tile(label = "Mute", icon = TileIcon(Glyph.Mute), tint = Tint.Magenta, kind = TileKind.Toggle, action = Action.Volume(VolumeOperation.Mute)),
+        Tile(label = "Mic mute", icon = TileIcon(Glyph.Mic), tint = Tint.Red, kind = TileKind.Toggle, action = Action.MicMute),
+    )))
+
+    private fun system() = listOf(Page(name = "System", tiles = listOf(
+        meter(Widget.CPU, Tint.Aqua, cols = 2, rows = 2),
+        meter(Widget.RAM, Tint.Violet, cols = 2, rows = 2),
+        meter(Widget.Disk, Tint.Lime, cols = 2),
+        meter(Widget.Network, Tint.Lime, cols = 2),
+        meter(Widget.GPU, Tint.Magenta),
+        meter(Widget.Uptime, Tint.Violet),
+        Tile(label = "Clock", icon = TileIcon(Glyph.Clock), tint = Tint.Amber, kind = TileKind.Clock),
+    )))
+
+    private fun focus() = listOf(Page(name = "Focus", tiles = listOf(
+        Tile(label = "Clock", icon = TileIcon(Glyph.Clock), tint = Tint.Amber, kind = TileKind.Clock, cols = 2),
+        Tile(label = "Now playing", icon = TileIcon(Glyph.Music), tint = Tint.Amber, kind = TileKind.NowPlaying, cols = 2),
+        button("Play / Pause", Glyph.Play, Tint.Violet, Action.Media(MediaOperation.PlayPause)),
+        Tile(label = "Mute", icon = TileIcon(Glyph.Mute), tint = Tint.Magenta, kind = TileKind.Toggle, action = Action.Volume(VolumeOperation.Mute)),
+        button("Lock PC", Glyph.Lock, Tint.Red, Action.Power(PowerOperation.Lock)),
+        Tile(
+            label = "Volume",
+            icon = TileIcon(Glyph.Audio),
+            rows = 2,
+            kind = TileKind.Fader,
+            action = Action.Volume(VolumeOperation.Set),
+            vertical = true,
+        ),
+    )))
+}
+
 private fun starterDeck(): List<Profile> {
     fun button(label: String, glyph: Glyph, tint: Tint, action: Action) =
         Tile(label = label, icon = TileIcon(glyph), tint = tint, action = action)
-    fun meter(widget: Widget, tint: Tint) =
-        Tile(label = widget.label, icon = TileIcon(if (widget == Widget.Network) Glyph.Network else Glyph.Chip),
-            kind = TileKind.Meter, widget = widget, tint = tint)
+    fun meter(widget: Widget, tint: Tint, cols: Int = 1) = Tile(
+        label = widget.label,
+        icon = TileIcon(
+            when (widget) {
+                Widget.Network -> Glyph.Network
+                Widget.Disk -> Glyph.Monitor
+                Widget.Uptime -> Glyph.Clock
+                else -> Glyph.Chip
+            },
+        ),
+        kind = TileKind.Meter,
+        widget = widget,
+        tint = tint,
+        cols = cols,
+    )
     return listOf(Profile(pages = listOf(
         Page(name = "Controls", tiles = listOf(
-            Tile(label = "Volume", icon = TileIcon(Glyph.Audio), cols = 2, kind = TileKind.Fader, action = Action.Volume(VolumeOperation.Set)),
+            Tile(label = "Volume", icon = TileIcon(Glyph.Audio), cols = 1, rows = 2, kind = TileKind.Fader, action = Action.Volume(VolumeOperation.Set), vertical = true),
             button("Play / Pause", Glyph.Play, Tint.Violet, Action.Media(MediaOperation.PlayPause)),
             button("Next", Glyph.Next, Tint.Violet, Action.Media(MediaOperation.Next)),
             Tile(label = "Mute", icon = TileIcon(Glyph.Mute), tint = Tint.Magenta, kind = TileKind.Toggle, action = Action.Volume(VolumeOperation.Mute)),
             Tile(label = "Mic mute", icon = TileIcon(Glyph.Mic), tint = Tint.Red, kind = TileKind.Toggle, action = Action.MicMute),
+            button("Volume +", Glyph.Audio, Tint.Aqua, Action.Volume(VolumeOperation.Up)),
             Tile(label = "Now playing", icon = TileIcon(Glyph.Music), tint = Tint.Amber, kind = TileKind.NowPlaying, cols = 2),
             button("Previous", Glyph.Previous, Tint.Violet, Action.Media(MediaOperation.Previous)),
             button("Stop", Glyph.Music, Tint.Amber, Action.Media(MediaOperation.Stop)),
             button("Volume −", Glyph.Audio, Tint.Aqua, Action.Volume(VolumeOperation.Down)),
-            button("Volume +", Glyph.Audio, Tint.Aqua, Action.Volume(VolumeOperation.Up)),
         )),
         Page(name = "System", tiles = listOf(
             meter(Widget.CPU, Tint.Aqua), meter(Widget.RAM, Tint.Violet), meter(Widget.GPU, Tint.Magenta),
             meter(Widget.Network, Tint.Lime), Tile(label = "Clock", icon = TileIcon(Glyph.Clock), tint = Tint.Amber, kind = TileKind.Clock),
+            meter(Widget.Disk, Tint.Lime, cols = 2), meter(Widget.Uptime, Tint.Violet),
             button("Previous", Glyph.Previous, Tint.Violet, Action.Media(MediaOperation.Previous)),
         )),
     )))

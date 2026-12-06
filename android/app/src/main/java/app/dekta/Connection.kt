@@ -96,6 +96,21 @@ class Connection(private val context: Context) {
     val audio = _audio.asStateFlow()
     private val _stats = MutableStateFlow(Event.Stats())
     val stats = _stats.asStateFlow()
+    /** Minimum gap between published stats samples; keeps the deck calm on slow refresh settings. */
+    @Volatile private var statsMinIntervalMs: Long = 1_000L
+    private var lastStatsAt = 0L
+
+    /** One shared, capped trend per meter widget: no duplicate sampling and no reset when a tile scrolls away. */
+    private val histories = mutableMapOf<Widget, androidx.compose.runtime.snapshots.SnapshotStateList<Float>>()
+
+    fun history(widget: Widget): List<Float> =
+        histories.getOrPut(widget) { androidx.compose.runtime.mutableStateListOf() }
+
+    fun setStatsInterval(ms: Long) {
+        statsMinIntervalMs = ms
+        lastStatsAt = 0L
+        android.util.Log.i("DektaStats", "stats interval applied: ${ms}ms")
+    }
     private val _media = MutableStateFlow(Event.NowPlaying())
     val media = _media.asStateFlow()
     private val _foreground = MutableStateFlow("")
@@ -108,7 +123,23 @@ class Connection(private val context: Context) {
     private var lastSlider = 0L
     private val retrySoon = Channel<Unit>(Channel.CONFLATED)
 
+    private fun recordHistory(event: Event.Stats) {
+        fun add(widget: Widget, value: Float?) {
+            if (value == null) return
+            val list = histories.getOrPut(widget) { androidx.compose.runtime.mutableStateListOf() }
+            list.add(value.coerceIn(0f, 1f))
+            while (list.size > 72) list.removeAt(0)
+        }
+        add(Widget.CPU, event.cpu)
+        add(Widget.RAM, event.ram)
+        add(Widget.GPU, event.gpu)
+        if (event.diskTotalBytes > 0) {
+            add(Widget.Disk, (event.diskFreeBytes.toDouble() / event.diskTotalBytes).toFloat())
+        }
+    }
+
     fun reset() {
+        histories.values.forEach { it.clear() }
         _link.value = Link()
         _audio.value = Event.State()
         _stats.value = Event.Stats()
@@ -341,7 +372,14 @@ class Connection(private val context: Context) {
                 } ?: return
                 when (event) {
                     is Event.State -> _audio.value = event
-                    is Event.Stats -> _stats.value = event
+                    is Event.Stats -> {
+                        val now = android.os.SystemClock.elapsedRealtime()
+                        if (now - lastStatsAt >= statsMinIntervalMs) {
+                            lastStatsAt = now
+                            _stats.value = event
+                            recordHistory(event)
+                        }
+                    }
                     is Event.NowPlaying -> _media.value = event
                     is Event.ForegroundApp -> _foreground.value = event.name
                     is Event.ActionApplied -> _actionFeedback.tryEmit(event)

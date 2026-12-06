@@ -1,85 +1,149 @@
+/* Minimal layout, color-scheme, and native <dialog> zoom rules on top of Bootstrap 5.3.9 */
 :root {
+  color-scheme: light dark;
+}
+
+:root:has(> head > meta[name="color-scheme"][content="dark"]) {
   color-scheme: dark;
-  font: 15px/1.4 "Segoe UI", sans-serif;
-  color: #edf7ff;
-  background: #080e1d;
-  --line: #d3e9ff28;
-  --gel: #a2fff2;
-  --smooth: cubic-bezier(0.23, 1, 0.32, 1);
 }
-* { box-sizing: border-box; }
-body { min-height: 100vh; margin: 0; position: relative; overflow-x: hidden; }
-body::before, body::after {
-  content: ""; position: fixed; z-index: -1; pointer-events: none; width: 340px; height: 390px;
-  background: radial-gradient(ellipse, #1a567367, transparent 66%);
-  top: -140px; left: -135px; animation: drift 19s ease-in-out infinite alternate;
+
+:root:has(> head > meta[name="color-scheme"][content="light"]) {
+  color-scheme: light;
 }
-body::after {
-  inset: auto -165px -170px auto;
-  background: radial-gradient(ellipse, #68459165, transparent 66%);
-  animation-delay: -8s;
+
+.theme-option-light {
+  display: none;
 }
-@keyframes drift { to { transform: translate(56px, 44px); } }
-main { padding: 24px; display: grid; gap: 16px; }
-.brand { display: flex; gap: 12px; align-items: center; margin: 0 0 4px; }
-.mark { width: 40px; height: 40px; padding: 2px; border-radius: 13px; fill: var(--gel); border: 1px solid #87f8eb58;
-  background: linear-gradient(160deg, #507d9d, #17223f 48%, #245661); box-shadow: 0 0 20px #66eadd36, inset 0 1px 1px #e2fdff80; }
-h1, h2, p { margin: 0; }
-h1 { font-size: 25px; font-weight: 650; letter-spacing: -0.045em; }
-h2 { font-size: 15px; font-weight: 650; }
-.dot { width: 8px; height: 8px; margin-left: auto; border-radius: 50%; background: #89ffcb; box-shadow: 0 0 13px #53e8ca; }
-.dot.warning { background: #ffbf72; box-shadow: 0 0 13px #ff9a5c; }
-.glass, dialog { padding: 14px; border: 1px solid var(--line); border-radius: 20px;
-  background: linear-gradient(170deg, #243550c7, #11192cd4 70%); backdrop-filter: blur(20px);
-  box-shadow: inset 0 1px #fff2, 0 12px 32px #0003; }
-dialog { color: inherit; width: min(340px, calc(100% - 36px)); opacity: 0; transform: scale(.96);
-  transition: opacity 180ms var(--smooth), transform 180ms var(--smooth), display 180ms allow-discrete, overlay 180ms allow-discrete; }
-dialog[open] { opacity: 1; transform: scale(1); }
-dialog::backdrop { background: #040915bb; backdrop-filter: blur(8px); opacity: 0;
-  transition: opacity 180ms var(--smooth), display 180ms allow-discrete, overlay 180ms allow-discrete; }
-dialog[open]::backdrop { opacity: 1; }
-@starting-style {
-  dialog[open] { opacity: 0; transform: scale(.96); }
-  dialog[open]::backdrop { opacity: 0; }
+
+.theme-option-dark {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
 }
-#qr { width: 100%; display: block; border-radius: 12px; margin-top: 12px; image-rendering: pixelated; }
-#qr[hidden] { display: none; }
-#candidate { padding-top: 16px; }
-#candidate-name { margin-bottom: 16px; overflow-wrap: anywhere; }
-.row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-.setting { min-height: 42px; }
-.setting + .setting { margin-top: 6px; border-top: 1px solid var(--line); padding-top: 10px; }
-.port { display: flex; gap: 8px; }
-.pair-controls { display: flex; gap: 8px; align-items: center; }
-input, button { color: inherit; font: inherit; }
-input:not([type=checkbox]) { min-width: 0; background: #080f20; border: 1px solid var(--line); border-radius: 10px; padding: 6px 9px; }
-input[type=number] { width: 78px; }
-input[type=checkbox] { width: 32px; height: 18px; margin: 0; appearance: none; border: 1px solid var(--line);
-  border-radius: 20px; background: #070f20; cursor: pointer; }
-input[type=checkbox]::before { content: ""; display: block; margin: 2px; width: 12px; height: 12px; border-radius: 50%;
-  background: #98a9c4; transition: transform 140ms var(--smooth); }
-input[type=checkbox]:checked { border-color: #74ffee96; background: #1b5159; }
-input[type=checkbox]:checked::before { transform: translateX(14px); background: var(--gel); box-shadow: 0 0 8px #84fff0; }
-button { cursor: pointer; padding: 6px 11px; border-radius: 10px; border: 1px solid var(--line); background: #111c31;
-  transition: transform 120ms var(--smooth); }
-button:active { transform: scale(.96); box-shadow: inset 0 0 13px #9bfff45c, 0 0 18px #77fff07d; }
-button:disabled { opacity: .4; cursor: default; }
-button.icon { line-height: 1; width: 34px; height: 34px; display: grid; place-items: center; padding: 0; font-size: 22px; }
-button svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
-.gel { color: #cafff7; border-color: #7bf9eb60; background:
-  radial-gradient(ellipse 98% 90% at 50% -30%, #d5ffffb0, #c0fff437 81%, transparent 84%),
-  linear-gradient(180deg, #2c7c86, #194157 52%, #236475);
-  box-shadow: inset 0 1px 2px #e4ffffa0, inset 0 -2px 5px #7ff5ed35, 0 0 15px #4be0d327; }
-.devices { display: grid; gap: 8px; }
-.devices:not(:empty) { margin-top: 12px; }
-.device { padding: 6px; border: 1px solid var(--line); background: #0b1428a0; border-radius: 13px; }
-.device input { flex: 1; width: 50%; }
-.revoking { color: #ff947e; }
-#error, #pair-error { color: #ffbf94; font-size: 13px; }
-#pair-error { margin-top: 12px; }
-#pair-progress { margin-top: 12px; color: #b3cce5; font-size: 13px; }
-#pair-retry { margin-top: 12px; }
-:focus-visible { outline: 2px solid #b0fff4; outline-offset: 2px; }
+
+@media (prefers-color-scheme: dark) {
+  :root:not(:has(> head > meta[name="color-scheme"][content="light"])) .theme-option-light {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  :root:not(:has(> head > meta[name="color-scheme"][content="light"])) .theme-option-dark {
+    display: none;
+  }
+}
+
+:root:has(> head > meta[name="color-scheme"][content="dark"]) .theme-option-light {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+:root:has(> head > meta[name="color-scheme"][content="dark"]) .theme-option-dark {
+  display: none;
+}
+
+:root:has(> head > meta[name="color-scheme"][content="light"]) .theme-option-light {
+  display: none;
+}
+
+:root:has(> head > meta[name="color-scheme"][content="light"]) .theme-option-dark {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+body {
+  min-height: 100vh;
+  user-select: none;
+}
+
+.app-container {
+  width: 100%;
+  max-width: 480px;
+}
+
+.port-input {
+  width: 5.25rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.port-input::-webkit-inner-spin-button,
+.port-input::-webkit-outer-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
+
+#devices:empty {
+  display: none;
+}
+
+#qr {
+  display: block;
+  width: 210px;
+  height: 210px;
+  image-rendering: pixelated;
+}
+
+dialog.pairing-dialog {
+  width: calc(100vw - 2rem);
+  max-width: 340px;
+  color: inherit;
+  opacity: 0;
+  transition-property: opacity, transform, display, overlay;
+  transition-duration: 0.22s;
+  transition-timing-function: cubic-bezier(0.16, 1, 0.3, 1);
+  transition-behavior: allow-discrete;
+
+  @media (prefers-reduced-motion: no-preference) {
+    transform: scale(0.88);
+  }
+}
+
+dialog.pairing-dialog[open]:where(:not([data-closing])) {
+  opacity: 1;
+
+  @starting-style {
+    opacity: 0;
+  }
+
+  @media (prefers-reduced-motion: no-preference) {
+    transform: scale(1);
+
+    @starting-style {
+      transform: scale(0.88);
+    }
+  }
+}
+
+dialog.pairing-dialog:modal {
+  overscroll-behavior: contain;
+}
+
+dialog.pairing-dialog::backdrop {
+  background-color: rgba(0, 0, 0, 0);
+  backdrop-filter: blur(0px);
+  overflow: hidden;
+  overscroll-behavior: contain;
+  transition-property: background-color, backdrop-filter, display, overlay;
+  transition-duration: 0.22s;
+  transition-timing-function: ease-out;
+  transition-behavior: allow-discrete;
+}
+
+dialog.pairing-dialog[open]:where(:not([data-closing]))::backdrop {
+  background-color: rgba(0, 0, 0, 0.55);
+  backdrop-filter: blur(4px);
+
+  @starting-style {
+    background-color: rgba(0, 0, 0, 0);
+    backdrop-filter: blur(0px);
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
-  *, *::before, *::after { animation: none !important; transition-duration: 0ms !important; }
+  dialog.pairing-dialog,
+  dialog.pairing-dialog::backdrop {
+    transition-duration: 0.08s;
+  }
 }

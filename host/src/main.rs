@@ -9,12 +9,57 @@ use anyhow::Result;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use net::{Host, View};
 use qrcode::{QrCode, render::svg};
-use std::sync::Arc;
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 use tauri::{
     AppHandle, Manager, State, WindowEvent,
-    menu::MenuBuilder,
+    menu::{CheckMenuItem, Menu, MenuBuilder},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
 };
+
+fn build_tray_menu<M: Manager<tauri::Wry>>(app: &M, view: &View) -> tauri::Result<Menu<tauri::Wry>> {
+    let startup = CheckMenuItem::with_id(
+        app,
+        "startup",
+        "Start with Windows",
+        true,
+        view.startup,
+        None::<&str>,
+    )?;
+    let close_to_tray = CheckMenuItem::with_id(
+        app,
+        "close_to_tray",
+        "Close to tray",
+        true,
+        view.close_to_tray,
+        None::<&str>,
+    )?;
+    MenuBuilder::new(app)
+        .text("open", "Open")
+        .text("pause", if view.paused { "Resume" } else { "Pause" })
+        .separator()
+        .item(&startup)
+        .item(&close_to_tray)
+        .separator()
+        .text("quit", "Quit")
+        .build()
+}
+
+fn refresh_tray(app: &AppHandle, view: &View) {
+    if let Some(tray) = app.tray_by_id("dekta") {
+        let _ = tray.set_tooltip(Some(if view.paused {
+            "Dekta · Paused"
+        } else {
+            "Dekta"
+        }));
+        if let Ok(updated) = build_tray_menu(app, view) {
+            let _ = tray.set_menu(Some(updated));
+        }
+    }
+}
 
 fn show(app: &AppHandle) {
     if let Some(window) = app.get_webview_window("main") {
@@ -25,6 +70,33 @@ fn show(app: &AppHandle) {
 
 fn ui_error(error: anyhow::Error) -> String {
     format!("{error:#}")
+}
+
+/// All host data lives in %LOCALAPPDATA%\ASDK\Dekta. Settings written before
+/// that folder existed are copied over once, leaving the old file in place.
+fn data_directory(app: &tauri::App) -> Result<PathBuf> {
+    let legacy = app.path().app_local_data_dir()?;
+    let dir = match app.path().local_data_dir() {
+        Ok(base) => host_directory(&base),
+        Err(_) => legacy.clone(),
+    };
+    copy_legacy_settings(&legacy, &dir)?;
+    Ok(dir)
+}
+
+fn host_directory(local_data: &Path) -> PathBuf {
+    local_data.join("ASDK").join("Dekta")
+}
+
+fn copy_legacy_settings(legacy: &Path, dir: &Path) -> std::io::Result<()> {
+    let from = legacy.join("host.json");
+    let to = dir.join("host.json");
+    if to.exists() || !from.exists() {
+        return Ok(());
+    }
+    fs::create_dir_all(dir)?;
+    fs::copy(from, to)?;
+    Ok(())
 }
 
 #[tauri::command]
@@ -79,51 +151,52 @@ fn device_revoke(host: State<'_, Arc<Host>>, id: String) -> Result<(), String> {
 }
 
 #[tauri::command]
-fn configure(host: State<'_, Arc<Host>>, port: u16, startup: bool) -> Result<(), String> {
-    host.configure(port, startup).map_err(ui_error)
+fn configure(
+    app: AppHandle,
+    host: State<'_, Arc<Host>>,
+    port: u16,
+    startup: bool,
+    close_to_tray: bool,
+) -> Result<(), String> {
+    host.configure(port, startup, close_to_tray).map_err(ui_error)?;
+    refresh_tray(&app, &host.view());
+    Ok(())
 }
 
 fn main() -> tauri::Result<()> {
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _, _| show(app)))
         .setup(|app| {
-            let host = Host::open(app.path().app_local_data_dir()?)?;
-            let menu = MenuBuilder::new(app)
-                .text("open", "Open")
-                .text("pause", "Pause")
-                .separator()
-                .text("quit", "Quit")
-                .build()?;
+            let host = Host::open(data_directory(app)?)?;
+            let opened = host.view();
+            let menu = build_tray_menu(app, &opened)?;
             let icon = app
                 .default_window_icon()
                 .ok_or("Missing Dekta icon")?
                 .clone();
             TrayIconBuilder::with_id("dekta")
                 .icon(icon)
-                .tooltip("Dekta")
+                .tooltip(if opened.paused { "Dekta · Paused" } else { "Dekta" })
                 .menu(&menu)
                 .show_menu_on_left_click(false)
                 .on_menu_event(|app, event| match event.id().as_ref() {
                     "open" => show(app),
                     "pause" => {
                         let host = app.state::<Arc<Host>>();
-                        let paused = host.toggle_pause();
-                        if let Some(menu) = app.tray_by_id("dekta") {
-                            let _ = menu.set_tooltip(Some(if paused {
-                                "Dekta · Paused"
-                            } else {
-                                "Dekta"
-                            }));
-                            let updated = MenuBuilder::new(app)
-                                .text("open", "Open")
-                                .text("pause", if paused { "Resume" } else { "Pause" })
-                                .separator()
-                                .text("quit", "Quit")
-                                .build();
-                            if let Ok(updated) = updated {
-                                let _ = menu.set_menu(Some(updated));
-                            }
-                        }
+                        host.toggle_pause();
+                        refresh_tray(app, &host.view());
+                    }
+                    "startup" => {
+                        let host = app.state::<Arc<Host>>();
+                        let view = host.view();
+                        let _ = host.configure(view.port, !view.startup, view.close_to_tray);
+                        refresh_tray(app, &host.view());
+                    }
+                    "close_to_tray" => {
+                        let host = app.state::<Arc<Host>>();
+                        let view = host.view();
+                        let _ = host.configure(view.port, view.startup, !view.close_to_tray);
+                        refresh_tray(app, &host.view());
                     }
                     "quit" => app.exit(0),
                     _ => {}
@@ -141,7 +214,6 @@ fn main() -> tauri::Result<()> {
                     }
                 })
                 .build(app)?;
-            let opened = host.view();
             app.manage(host);
             if !std::env::args().any(|arg| arg == "--tray") || opened.error.is_some() {
                 show(app.handle());
@@ -150,8 +222,15 @@ fn main() -> tauri::Result<()> {
         })
         .on_window_event(|window, event| {
             if let WindowEvent::CloseRequested { api, .. } = event {
-                api.prevent_close();
-                let _ = window.hide();
+                let host = window.state::<Arc<Host>>();
+                if host.close_to_tray() {
+                    api.prevent_close();
+                    let _ = window.hide();
+                    if host.take_first_tray_notice() {
+                        let hwnd = window.hwnd().map(|h| h.0 as isize).unwrap_or(0);
+                        desktop::notify_tray_minimized(hwnd);
+                    }
+                }
             }
         })
         .invoke_handler(tauri::generate_handler![
@@ -164,4 +243,37 @@ fn main() -> tauri::Result<()> {
             configure
         ])
         .run(tauri::generate_context!())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn host_directory_lives_under_asdk() {
+        assert_eq!(
+            host_directory(Path::new("C:/Users/me/AppData/Local")),
+            PathBuf::from("C:/Users/me/AppData/Local/ASDK/Dekta")
+        );
+    }
+
+    #[test]
+    fn copies_legacy_settings_once_without_overwriting() -> std::io::Result<()> {
+        let root = std::env::temp_dir().join(format!("dekta-dir-{}", std::process::id()));
+        let legacy = root.join("legacy");
+        let dir = root.join("ASDK").join("Dekta");
+        fs::create_dir_all(&legacy)?;
+        fs::write(legacy.join("host.json"), b"{\"old\":true}")?;
+
+        copy_legacy_settings(&legacy, &dir)?;
+        assert_eq!(fs::read(dir.join("host.json"))?, b"{\"old\":true}");
+        assert!(legacy.join("host.json").exists());
+
+        fs::write(dir.join("host.json"), b"{\"new\":true}")?;
+        copy_legacy_settings(&legacy, &dir)?;
+        assert_eq!(fs::read(dir.join("host.json"))?, b"{\"new\":true}");
+
+        fs::remove_dir_all(&root)?;
+        Ok(())
+    }
 }

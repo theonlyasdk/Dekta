@@ -7,29 +7,36 @@ import android.graphics.ImageDecoder
 import android.net.Uri
 import android.os.Build
 import android.util.Base64
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.*
-import androidx.compose.material3.Text
+import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -135,43 +142,72 @@ private fun ActionFields(
         nested -> ActionType.entries.filterNot { it == ActionType.Sequence }
         else -> ActionType.entries.filterNot { it == ActionType.Delay }
     }
-    Text(label, color = SoftInk, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-    Pick("Action", choices, { it.caption }, form.type.takeIf { it in choices }, Modifier.fillMaxWidth()) {
+    Text(
+        text = label,
+        color = MaterialTheme.colorScheme.primary,
+        style = MaterialTheme.typography.labelLarge,
+        fontWeight = FontWeight.SemiBold,
+    )
+    DektaDropdown("Action", choices, { it.caption }, form.type.takeIf { it in choices }, Modifier.fillMaxWidth()) {
         if (form.type != it) update(ActionForm(type = it, volume = if (fader) VolumeOperation.Set else VolumeOperation.Mute))
     }
     when (form.type) {
-        ActionType.Hotkey -> Field("Keys (Ctrl + A)", form.a, { update(form.copy(a = it.take(100))) }, Modifier.fillMaxWidth())
-        ActionType.Text -> Field("Text", form.a, { update(form.copy(a = it.take(2048))) }, Modifier.fillMaxWidth(), lines = 2)
-        ActionType.Launch -> Field("App, file or URL", form.a, { update(form.copy(a = it.take(2048))) }, Modifier.fillMaxWidth())
-        ActionType.Media -> Pick("Media", MediaOperation.entries, { it.caption() }, form.media, Modifier.fillMaxWidth()) { update(form.copy(media = it)) }
+        ActionType.Hotkey -> DektaTextField("Keys (Ctrl + A)", form.a, { update(form.copy(a = it.take(100))) }, Modifier.fillMaxWidth())
+        ActionType.Text -> DektaTextField("Text", form.a, { update(form.copy(a = it.take(2048))) }, Modifier.fillMaxWidth(), lines = 2)
+        ActionType.Launch -> DektaTextField("App, file or URL", form.a, { update(form.copy(a = it.take(2048))) }, Modifier.fillMaxWidth())
+        ActionType.Media -> DektaDropdown("Media", MediaOperation.entries, { it.caption() }, form.media, Modifier.fillMaxWidth()) {
+            update(form.copy(media = it))
+        }
         ActionType.Volume, ActionType.AppVolume -> {
             if (form.type == ActionType.AppVolume) {
-                Field("Windows app (.exe)", form.a, { update(form.copy(a = it.take(260))) }, Modifier.fillMaxWidth())
-                if (audio.apps.isNotEmpty()) Pick("Active apps", audio.apps.map { it.app }, { it }, form.a.takeIf { it.isNotBlank() }, Modifier.fillMaxWidth()) {
-                    update(form.copy(a = it))
+                DektaTextField("Windows app (.exe)", form.a, { update(form.copy(a = it.take(260))) }, Modifier.fillMaxWidth())
+                if (audio.apps.isNotEmpty()) {
+                    DektaDropdown("Active apps", audio.apps.map { it.app }, { it }, form.a.takeIf { it.isNotBlank() }, Modifier.fillMaxWidth()) {
+                        update(form.copy(a = it))
+                    }
                 }
             }
             if (!fader) {
-                Pick("Volume", VolumeOperation.entries, { it.caption() }, form.volume, Modifier.fillMaxWidth()) { update(form.copy(volume = it)) }
-                if (form.volume != VolumeOperation.Mute) Field("Level (0–1)", form.b, { update(form.copy(b = it.take(12))) },
-                    Modifier.fillMaxWidth(), keyboard = KeyboardOptions(keyboardType = KeyboardType.Decimal))
+                DektaDropdown("Volume", VolumeOperation.entries, { it.caption() }, form.volume, Modifier.fillMaxWidth()) {
+                    update(form.copy(volume = it))
+                }
+                if (form.volume != VolumeOperation.Mute) {
+                    DektaTextField(
+                        label = "Level (0–1)",
+                        value = form.b,
+                        onValueChange = { update(form.copy(b = it.take(12))) },
+                        modifier = Modifier.fillMaxWidth(),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    )
+                }
             }
         }
         ActionType.Output -> {
-            if (audio.outputs.isNotEmpty()) Pick("Output device", audio.outputs, { it.name }, audio.outputs.firstOrNull { it.id == form.a }, Modifier.fillMaxWidth()) {
-                update(form.copy(a = it.id))
+            if (audio.outputs.isNotEmpty()) {
+                DektaDropdown("Output device", audio.outputs, { it.name }, audio.outputs.firstOrNull { it.id == form.a }, Modifier.fillMaxWidth()) {
+                    update(form.copy(a = it.id))
+                }
             }
-            Field("Endpoint ID", form.a, { update(form.copy(a = it.take(512))) }, Modifier.fillMaxWidth())
+            DektaTextField("Endpoint ID", form.a, { update(form.copy(a = it.take(512))) }, Modifier.fillMaxWidth())
         }
         ActionType.Command -> {
-            Field("Program", form.a, { update(form.copy(a = it.take(2048))) }, Modifier.fillMaxWidth())
-            Field("Arguments (one per line)", form.b, { update(form.copy(b = it)) }, Modifier.fillMaxWidth(), lines = 3)
+            DektaTextField("Program", form.a, { update(form.copy(a = it.take(2048))) }, Modifier.fillMaxWidth())
+            DektaTextField("Arguments (one per line)", form.b, { update(form.copy(b = it)) }, Modifier.fillMaxWidth(), lines = 3)
         }
-        ActionType.Window -> Pick("Window", WindowOperation.entries, { it.caption() }, form.window, Modifier.fillMaxWidth()) { update(form.copy(window = it)) }
-        ActionType.Power -> Pick("Power", PowerOperation.entries, { it.caption() }, form.power, Modifier.fillMaxWidth()) { update(form.copy(power = it)) }
+        ActionType.Window -> DektaDropdown("Window", WindowOperation.entries, { it.caption() }, form.window, Modifier.fillMaxWidth()) {
+            update(form.copy(window = it))
+        }
+        ActionType.Power -> DektaDropdown("Power", PowerOperation.entries, { it.caption() }, form.power, Modifier.fillMaxWidth()) {
+            update(form.copy(power = it))
+        }
         ActionType.Sequence -> SequenceFields(form.steps, audio) { update(form.copy(steps = it)) }
-        ActionType.Delay -> Field("Delay (ms)", form.a, { update(form.copy(a = it.filter(Char::isDigit).take(5))) },
-            Modifier.fillMaxWidth(), keyboard = KeyboardOptions(keyboardType = KeyboardType.Number))
+        ActionType.Delay -> DektaTextField(
+            label = "Delay (ms)",
+            value = form.a,
+            onValueChange = { update(form.copy(a = it.filter(Char::isDigit).take(5))) },
+            modifier = Modifier.fillMaxWidth(),
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+        )
         ActionType.Mic -> Unit
     }
 }
@@ -179,47 +215,102 @@ private fun ActionFields(
 @Composable
 private fun SequenceFields(steps: List<Action>, audio: Event.State, change: (List<Action>) -> Unit) {
     var selected by remember { mutableStateOf<Int?>(null) }
-    steps.forEachIndexed { index, step ->
-        val item = ActionForm.of(step)
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
-            Control(if (step is Action.Delay) item.a + " ms" else item.type.caption, Modifier.weight(1f)) { selected = index }
-            if (index > 0) IconControl(Icons.Rounded.ArrowUpward, "Move up") {
-                change(steps.toMutableList().apply { add(index - 1, removeAt(index)) })
+    Column(
+        modifier = Modifier.animateContentSize(),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        steps.forEachIndexed { index, step ->
+            val item = ActionForm.of(step)
+            val (stepInteraction, stepScale) = rememberLiquidPress()
+            Surface(
+                shape = MaterialTheme.shapes.medium,
+                color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .graphicsLayer {
+                        scaleX = stepScale.value
+                        scaleY = stepScale.value
+                    },
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable(interactionSource = stepInteraction, indication = ripple()) { selected = index }
+                        .padding(start = 14.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = if (step is Action.Delay) "${item.a} ms" else item.type.caption,
+                        style = MaterialTheme.typography.bodyMedium,
+                        modifier = Modifier.weight(1f),
+                    )
+                    if (index > 0) {
+                        IconButton(onClick = { change(steps.toMutableList().apply { add(index - 1, removeAt(index)) }) }) {
+                            Icon(Icons.Rounded.ArrowUpward, "Move up")
+                        }
+                    }
+                    IconButton(onClick = { change(steps.filterIndexed { i, _ -> i != index }) }) {
+                        Icon(Icons.Rounded.Close, "Remove step")
+                    }
+                }
             }
-            IconControl(Icons.Rounded.Close, "Remove step") { change(steps.filterIndexed { i, _ -> i != index }) }
+        }
+        if (steps.size < 32) {
+            FilledTonalButton(onClick = { selected = steps.size }, shape = CircleShape) {
+                Icon(Icons.Rounded.Add, null, Modifier.size(18.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("Add step")
+            }
         }
     }
-    if (steps.size < 32) IconControl(Icons.Rounded.Add, "Add step", tint = Aqua) { selected = steps.size }
     selected?.let { index ->
         var draft by remember(index) { mutableStateOf(ActionForm.of(steps.getOrNull(index))) }
         val value = draft.build(nested = true)
-        AeroDialog("Step", { selected = null }, actions = {
-            DialogAction("Cancel") { selected = null }
-            DialogAction("Save", enabled = value != null, tint = Aqua) {
-                if (value != null) change(steps.toMutableList().apply { if (index < size) set(index, value) else add(value) })
-                selected = null
-            }
-        }) { ActionFields(draft, { draft = it }, audio, nested = true) }
+        DektaDialog(
+            title = "Step",
+            dismiss = { selected = null },
+            actions = {
+                val exit = rememberDialogExit()
+                TextButton(onClick = { exit { selected = null } }) { Text("Cancel") }
+                Button(
+                    enabled = value != null,
+                    onClick = {
+                        exit {
+                            if (value != null) change(steps.toMutableList().apply { if (index < size) set(index, value) else add(value) })
+                            selected = null
+                        }
+                    },
+                ) { Text("Save") }
+            },
+        ) {
+            ActionFields(draft, { draft = it }, audio, nested = true)
+        }
     }
 }
 
 @Composable
-fun TileEditor(
+fun TileEditorScreen(
     initial: Tile?,
     paths: List<PagePath>,
     depth: Int,
     audio: Event.State,
+    cornerRadiusDp: Int = 24,
     dismiss: () -> Unit,
     save: (Tile) -> Unit,
     delete: (() -> Unit)? = null,
     duplicate: (() -> Unit)? = null,
     openFolder: (() -> Unit)? = null,
 ) {
-    val base = remember(initial) { initial ?: Tile() }
-    var tile by remember(base) { mutableStateOf(base) }
-    var action by remember(base) { mutableStateOf(ActionForm.of(base.action)) }
-    var offAction by remember(base) { mutableStateOf(ActionForm.of(base.offAction)) }
-    var hasOff by remember(base) { mutableStateOf(base.offAction != null) }
+    BackHandler(onBack = dismiss)
+
+    // Key the draft on the tile's identity, not its value: a live deck refresh hands
+    // over a new Tile instance/value, which used to reset every unsaved edit mid-session.
+    val base = remember(initial?.id) { initial ?: Tile() }
+    var tile by remember(initial?.id) { mutableStateOf(base) }
+    var action by remember(initial?.id) { mutableStateOf(ActionForm.of(base.action)) }
+    var offAction by remember(initial?.id) { mutableStateOf(ActionForm.of(base.offAction)) }
+    var hasOff by remember(initial?.id) { mutableStateOf(base.offAction != null) }
     val fader = tile.kind == TileKind.Fader || tile.kind == TileKind.Knob
     val actionable = fader || tile.kind == TileKind.Toggle || tile.kind == TileKind.Button
     val resolved = tile.copy(
@@ -229,7 +320,9 @@ fun TileEditor(
     )
     val actionableSize = (resolved.action == null || WireJson.encodeToString<Request>(Request.Press(resolved.id, resolved.action)).encodeToByteArray().size <= 65_536) &&
         (resolved.offAction == null || WireJson.encodeToString<Request>(Request.Press(resolved.id, resolved.offAction)).encodeToByteArray().size <= 65_536)
-    val valid = resolved.valid() && actionableSize && (!hasOff || tile.kind != TileKind.Toggle || resolved.offAction != null)
+    val labelError = tileLabelError(tile.label)
+    val valid = resolved.valid() && actionableSize && labelError == null &&
+        (!hasOff || tile.kind != TileKind.Toggle || resolved.offAction != null)
 
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -253,66 +346,377 @@ fun TileEditor(
         if (kind == TileKind.Page && tile.destination == null) tile = tile.copy(destination = paths.firstOrNull()?.id)
     }
 
-    AeroDialog(if (initial == null) "Add tile" else "Edit tile", dismiss, wide = true, actions = {
-        if (delete != null) IconControl(Icons.Rounded.DeleteOutline, "Delete tile", tint = Tint.Red.color, onClick = delete)
-        if (duplicate != null) IconControl(Icons.Rounded.ContentCopy, "Duplicate tile", onClick = duplicate)
-        if (openFolder != null) IconControl(Icons.Rounded.FolderOpen, "Open folder", onClick = openFolder)
-        Spacer(Modifier.weight(1f))
-        DialogAction("Cancel", onClick = dismiss)
-        DialogAction("Save", enabled = valid, tint = Aqua) { if (valid) save(resolved) }
-    }) {
-        @Composable fun Identity() {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                Field("Label", tile.label, { tile = tile.copy(label = it.take(40)) }, Modifier.weight(1f))
-                DeckIcon(tile.icon, tile.tint.color)
-            }
-            Pick("Type", TileKind.entries.filter { (it != TileKind.Folder || depth < 8) && (it != TileKind.Page || paths.isNotEmpty()) },
-                TileKind::label, tile.kind, Modifier.fillMaxWidth(), ::selectKind)
-            Row(Modifier.fillMaxWidth().deckScroll(rememberScrollState(), horizontal = true), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Tint.entries.forEach { tint ->
-                    Box(Modifier.size(36.dp).padding(3.dp).gel(tint.color, 11f, lit = tint == tile.tint)
-                        .then(if (tint == tile.tint) Modifier.border(1.dp, Ink, CircleShape) else Modifier)
-                        .semantics { contentDescription = tint.label }.clickable(role = Role.RadioButton) { tile = tile.copy(tint = tint) })
+    val motion = rememberMotionEnabled()
+
+    Surface(
+        modifier = Modifier.fillMaxSize(),
+        color = MaterialTheme.colorScheme.surface,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .windowInsetsPadding(WindowInsets.displayCutout)
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            // Top Header
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    val (backInteraction, backScale) = rememberLiquidPress()
+                    Surface(
+                        onClick = dismiss,
+                        interactionSource = backInteraction,
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.surfaceContainer,
+                        contentColor = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier
+                            .size(44.dp)
+                            .graphicsLayer {
+                                scaleX = backScale.value
+                                scaleY = backScale.value
+                            },
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Back", Modifier.size(20.dp))
+                        }
+                    }
+                    Text(
+                        text = if (initial == null) "Add tile" else "Edit tile",
+                        style = MaterialTheme.typography.headlineSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
                 }
-            }
-            Pick("Icon", Glyph.entries, Glyph::label, tile.icon.glyph, Modifier.fillMaxWidth()) { glyph ->
-                if (glyph == Glyph.Image) picker.launch("image/*")
-                else tile = tile.copy(icon = tile.icon.copy(glyph = glyph))
-            }
-            if (tile.icon.glyph == Glyph.Emoji) Field("Emoji", tile.icon.emoji, {
-                tile = tile.copy(icon = tile.icon.copy(emoji = it.take(24)))
-            }, Modifier.fillMaxWidth())
-            if (tile.icon.glyph == Glyph.Image) Control("Change image", Modifier.fillMaxWidth()) { picker.launch("image/*") }
-            if (imageError) Text("Image unavailable", color = Tint.Red.color, fontSize = 12.sp)
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Pick("Width", (1..4).toList(), { "$it wide" }, tile.cols, Modifier.weight(1f)) { tile = tile.copy(cols = it) }
-                Pick("Height", (1..3).toList(), { "$it tall" }, tile.rows, Modifier.weight(1f)) { tile = tile.copy(rows = it) }
-            }
-        }
-        @Composable fun Behavior() {
-            when {
-                actionable -> {
-                    ActionFields(action, { action = it }, audio, fader, label = if (tile.kind == TileKind.Toggle) "On action" else "Action")
-                    if (tile.kind == TileKind.Toggle) {
-                        Flip("Separate off action", hasOff) { hasOff = it }
-                        if (hasOff) ActionFields(offAction, { offAction = it }, audio, label = "Off action")
+
+                Surface(
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.surfaceContainer,
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .height(48.dp)
+                            .padding(horizontal = 6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        if (delete != null) {
+                            IconButton(
+                                onClick = delete,
+                                colors = IconButtonDefaults.iconButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                            ) { Icon(Icons.Rounded.DeleteOutline, "Delete tile") }
+                        }
+                        if (duplicate != null) {
+                            IconButton(onClick = duplicate) { Icon(Icons.Rounded.ContentCopy, "Duplicate tile") }
+                        }
+                        if (openFolder != null) {
+                            FilledTonalIconButton(onClick = openFolder) { Icon(Icons.Rounded.FolderOpen, "Open folder") }
+                        }
+                        Button(
+                            enabled = valid,
+                            onClick = { if (valid) save(resolved) },
+                            shape = CircleShape,
+                            contentPadding = PaddingValues(horizontal = 20.dp),
+                            // Makes the dump an explicit oracle: reads "invalid" while the title is blank.
+                            modifier = Modifier
+                                .height(36.dp)
+                                .semantics { stateDescription = if (valid) "valid" else "invalid" },
+                        ) {
+                            // Dump-visible oracle: a plain text node uiautomator always reports.
+                            Text(if (valid) "Save" else "Save (invalid)")
+                        }
                     }
                 }
-                tile.kind == TileKind.Meter -> Pick("Metric", Widget.entries, Widget::label, tile.widget, Modifier.fillMaxWidth()) {
-                    tile = tile.copy(widget = it)
-                }
-                tile.kind == TileKind.Page -> Pick("Destination", paths, PagePath::name, paths.firstOrNull { it.id == tile.destination }, Modifier.fillMaxWidth()) {
-                    tile = tile.copy(destination = it.id)
+            }
+
+            @Composable
+            fun PreviewCard() {
+                val previewPalette = tile.tint.palette()
+                Surface(
+                    shape = RoundedCornerShape(cornerRadiusDp.coerceIn(6, 36).dp),
+                    color = previewPalette.container,
+                    contentColor = previewPalette.onContainer,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 18.dp, vertical = 14.dp),
+                        horizontalArrangement = Arrangement.spacedBy(14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        DeckIcon(tile.icon, previewPalette.onContainer)
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                text = tile.label.ifBlank { tile.kind.label },
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                text = "${tile.kind.label} · ${tile.cols} × ${tile.rows}",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = previewPalette.onContainer.copy(alpha = 0.78f),
+                            )
+                        }
+                    }
                 }
             }
-        }
-        BoxWithConstraints(Modifier.fillMaxWidth()) {
-            if (maxWidth >= 490.dp) Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) { Identity() }
-                if (actionable || tile.kind in listOf(TileKind.Meter, TileKind.Page)) {
-                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) { Behavior() }
+
+            @Composable
+            fun AppearancePane(modifier: Modifier = Modifier) {
+                Column(
+                    modifier = modifier,
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    PreviewCard()
+                    Surface(
+                        shape = RoundedCornerShape(24.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(18.dp),
+                            verticalArrangement = Arrangement.spacedBy(14.dp),
+                        ) {
+                            Text(
+                                text = "Appearance",
+                                color = MaterialTheme.colorScheme.primary,
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            DektaTextField("Label", tile.label, { tile = tile.copy(label = it.take(40)) }, Modifier.fillMaxWidth())
+                            if (labelError != null) {
+                                Text(
+                                    text = labelError,
+                                    color = MaterialTheme.colorScheme.error,
+                                    style = MaterialTheme.typography.labelMedium,
+                                )
+                            }
+                            DektaDropdown(
+                                label = "Type",
+                                values = TileKind.entries.filter { (it != TileKind.Folder || depth < 8) && (it != TileKind.Page || paths.isNotEmpty()) },
+                                name = TileKind::label,
+                                selected = tile.kind,
+                                modifier = Modifier.fillMaxWidth(),
+                                onSelect = ::selectKind,
+                            )
+                            Row(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState())
+                                    .padding(vertical = 2.dp),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Tint.entries.forEach { tint ->
+                                    val swatch = tint.palette()
+                                    val selected = tint == tile.tint
+                                    val scale by animateFloatAsState(
+                                        targetValue = if (selected) 1.12f else 1f,
+                                        animationSpec = if (motion) LiquidSpring else tween(0),
+                                        label = "Swatch scale",
+                                    )
+                                    Surface(
+                                        onClick = { tile = tile.copy(tint = tint) },
+                                        shape = CircleShape,
+                                        color = swatch.container,
+                                        contentColor = swatch.onContainer,
+                                        modifier = Modifier
+                                            .size(38.dp)
+                                            .graphicsLayer {
+                                                scaleX = scale
+                                                scaleY = scale
+                                            }
+                                            .semantics { contentDescription = tint.label },
+                                    ) {
+                                        if (selected) {
+                                            Box(contentAlignment = Alignment.Center) {
+                                                Icon(Icons.Rounded.Check, null, Modifier.size(18.dp), tint = swatch.onContainer)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            DektaDropdown(
+                                label = "Icon",
+                                values = Glyph.entries,
+                                name = Glyph::label,
+                                selected = tile.icon.glyph,
+                                modifier = Modifier.fillMaxWidth(),
+                                leadingIcon = { glyph -> Icon(glyph.vector, null, Modifier.size(18.dp)) },
+                            ) { glyph ->
+                                if (glyph == Glyph.Image) picker.launch("image/*")
+                                else tile = tile.copy(icon = tile.icon.copy(glyph = glyph))
+                            }
+                            if (tile.icon.glyph == Glyph.Emoji) {
+                                DektaTextField("Emoji", tile.icon.emoji, { tile = tile.copy(icon = tile.icon.copy(emoji = it.take(24))) }, Modifier.fillMaxWidth())
+                            }
+                            if (tile.icon.glyph == Glyph.Image) {
+                                FilledTonalButton(onClick = { picker.launch("image/*") }, modifier = Modifier.fillMaxWidth(), shape = CircleShape) {
+                                    Icon(Icons.Rounded.Image, null, Modifier.size(18.dp))
+                                    Spacer(Modifier.width(8.dp))
+                                    Text("Change image")
+                                }
+                            }
+                            if (imageError) {
+                                Text("Image unavailable", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                            }
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Text("Width", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.labelMedium)
+                                    DektaSegmentedControl(
+                                        options = (1..4).toList(),
+                                        selected = tile.cols,
+                                        label = { it.toString() },
+                                        onSelect = { tile = tile.copy(cols = it) },
+                                    )
+                                }
+                                Column(Modifier.weight(0.8f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Text("Height", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.labelMedium)
+                                    DektaSegmentedControl(
+                                        options = (1..3).toList(),
+                                        selected = tile.rows,
+                                        label = { it.toString() },
+                                        onSelect = { tile = tile.copy(rows = it) },
+                                    )
+                                }
+                            }
+                            if (tile.kind == TileKind.Fader) {
+                                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Text("Slider orientation", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.labelMedium)
+                                    DektaSegmentedControl(
+                                        options = listOf(true, false),
+                                        selected = tile.vertical,
+                                        label = { if (it) "Vertical" else "Horizontal" },
+                                        icon = { if (it) Icons.Rounded.SwapVert else Icons.Rounded.SwapHoriz },
+                                        onSelect = { tile = tile.copy(vertical = it) },
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
-            } else Column(verticalArrangement = Arrangement.spacedBy(8.dp)) { Identity(); Behavior() }
+            }
+
+            @Composable
+            fun BehaviorPane(modifier: Modifier = Modifier) {
+                Surface(
+                    shape = RoundedCornerShape(24.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    modifier = modifier.fillMaxWidth(),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(18.dp),
+                        verticalArrangement = Arrangement.spacedBy(14.dp),
+                    ) {
+                        when {
+                            actionable -> {
+                                ActionFields(action, { action = it }, audio, fader, label = if (tile.kind == TileKind.Toggle) "On action" else "Action")
+                                if (tile.kind == TileKind.Toggle) {
+                                    DektaSwitchRow("Separate off action", hasOff, { hasOff = it }, horizontalPadding = 0.dp)
+                                    if (hasOff) ActionFields(offAction, { offAction = it }, audio, label = "Off action")
+                                }
+                            }
+                            tile.kind == TileKind.Meter -> {
+                                Text(
+                                    text = "System widget",
+                                    color = MaterialTheme.colorScheme.primary,
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                                DektaDropdown("Metric", Widget.entries, Widget::label, tile.widget, Modifier.fillMaxWidth()) {
+                                    tile = tile.copy(widget = it)
+                                }
+                            }
+                            tile.kind == TileKind.Page -> {
+                                Text(
+                                    text = "Navigation",
+                                    color = MaterialTheme.colorScheme.primary,
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                                DektaDropdown("Destination", paths, PagePath::name, paths.firstOrNull { it.id == tile.destination }, Modifier.fillMaxWidth()) {
+                                    tile = tile.copy(destination = it.id)
+                                }
+                            }
+                            tile.kind == TileKind.Folder -> {
+                                Text(
+                                    text = "Folder",
+                                    color = MaterialTheme.colorScheme.primary,
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                                Text(
+                                    text = "Folders hold nested pages of tiles. Open this folder to add and arrange tiles inside.",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                if (openFolder != null) {
+                                    FilledTonalButton(onClick = openFolder, shape = CircleShape) {
+                                        Icon(Icons.Rounded.FolderOpen, null, Modifier.size(18.dp))
+                                        Spacer(Modifier.width(8.dp))
+                                        Text("Open folder")
+                                    }
+                                }
+                            }
+                            else -> {
+                                Text(
+                                    text = tile.kind.label,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                                Text(
+                                    text = if (tile.kind == TileKind.Clock) {
+                                        "Shows the current local time on your deck."
+                                    } else {
+                                        "Shows the active track title, artist, and album art from your PC, and taps toggle play or pause."
+                                    },
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
+                if (maxWidth >= 560.dp) {
+                    Row(
+                        modifier = Modifier.fillMaxSize(),
+                        horizontalArrangement = Arrangement.spacedBy(16.dp),
+                    ) {
+                        AppearancePane(
+                            Modifier
+                                .weight(0.46f)
+                                .fillMaxHeight()
+                                .verticalScroll(rememberScrollState()),
+                        )
+                        BehaviorPane(
+                            Modifier
+                                .weight(0.54f)
+                                .fillMaxHeight()
+                                .verticalScroll(rememberScrollState()),
+                        )
+                    }
+                } else {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(16.dp),
+                    ) {
+                        AppearancePane()
+                        BehaviorPane()
+                    }
+                }
+            }
         }
     }
 }

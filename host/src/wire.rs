@@ -221,6 +221,14 @@ pub struct Stats {
     pub gpu: Option<f32>,
     pub rx_bps: u64,
     pub tx_bps: u64,
+    pub ram_used_bytes: u64,
+    pub ram_total_bytes: u64,
+    pub cpu_mhz: u32,
+    pub disk_free_bytes: u64,
+    pub disk_total_bytes: u64,
+    pub uptime_secs: u64,
+    pub session_rx_bytes: u64,
+    pub session_tx_bytes: u64,
 }
 
 #[derive(Clone, Default, PartialEq, Serialize)]

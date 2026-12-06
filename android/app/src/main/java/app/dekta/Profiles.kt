@@ -1,26 +1,25 @@
 package app.dekta
 
-import androidx.compose.foundation.background
+import android.animation.ValueAnimator
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.*
-import androidx.compose.material3.Icon
-import androidx.compose.material3.Text
+import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 
 @Composable
 fun ProfilePicker(
@@ -35,53 +34,127 @@ fun ProfilePicker(
     var editor by remember { mutableStateOf<Profile?>(null) }
     val active = profiles.firstOrNull { it.id == selected } ?: profiles.first()
 
-    AeroDialog("Profiles", dismiss, wide = true, scrollContent = false, actions = {
-        if (profiles.size < 32) {
-            Control("New profile", tint = Aqua) { editor = Profile(name = "") }
-        }
-        Spacer(Modifier.weight(1f))
-        DialogAction("Close", onClick = dismiss)
-    }) {
-        val exit = dialogExit()
+    DektaDialog(
+        title = "Profiles",
+        dismiss = dismiss,
+        wide = true,
+        scrollContent = false,
+        actions = {
+            val exit = rememberDialogExit()
+            if (profiles.size < 32) {
+                FilledTonalButton(onClick = { editor = Profile(name = "") }) {
+                    Icon(Icons.Rounded.Add, null, Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("New profile")
+                }
+            }
+            Spacer(Modifier.weight(1f))
+            TextButton(onClick = { exit(dismiss) }) { Text("Close") }
+        },
+    ) {
+        val exit = rememberDialogExit()
         BoxWithConstraints(Modifier.fillMaxWidth()) {
             val split = maxWidth >= 430.dp
-            val railHeight = maxHeight.coerceAtMost(250.dp).coerceAtLeast(54.dp)
-            @Composable fun ProfilesList(modifier: Modifier) {
-                Column(modifier.deckScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            val railHeight = maxHeight.coerceAtMost(260.dp).coerceAtLeast(64.dp)
+
+            @Composable
+            fun ProfilesList(modifier: Modifier) {
+                Column(
+                    modifier = modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
                     profiles.forEachIndexed { index, profile ->
                         val chosen = profile.id == selected
-                        val tint = profile.pages.firstOrNull()?.tiles?.firstOrNull()?.tint?.color
-                            ?: Tint.entries[index % Tint.entries.size].color
-                        Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(13.dp))
-                            .background(if (chosen) tint.copy(alpha = .10f) else Color.Transparent),
-                            verticalAlignment = Alignment.CenterVertically) {
-                            Row(Modifier.weight(1f).heightIn(min = 52.dp)
-                                .clickable(role = Role.Button) { exit { select(profile.id) } }
-                                .padding(horizontal = 8.dp, vertical = 5.dp),
-                                horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-                                Box(Modifier.size(34.dp).background(tint.copy(alpha = .16f), RoundedCornerShape(10.dp)),
-                                    contentAlignment = Alignment.Center) {
-                                    Icon(if (profile.app.isBlank()) Icons.Rounded.Dashboard else Icons.Rounded.Window,
-                                        null, Modifier.size(17.dp), tint = tint)
+                        val tint = profile.pages.firstOrNull()?.tiles?.firstOrNull()?.tint
+                            ?: Tint.entries[index % Tint.entries.size]
+                        val palette = tint.palette()
+                        val (rowInteraction, rowScale) = rememberLiquidPress()
+                        val rowBg by animateColorAsState(
+                            targetValue = if (chosen) palette.container else MaterialTheme.colorScheme.surfaceContainerHighest,
+                            animationSpec = tween(if (ValueAnimator.areAnimatorsEnabled()) 180 else 0),
+                            label = "Profile bg",
+                        )
+                        Surface(
+                            shape = MaterialTheme.shapes.large,
+                            color = rowBg,
+                            contentColor = if (chosen) palette.onContainer else MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .graphicsLayer {
+                                    scaleX = rowScale.value
+                                    scaleY = rowScale.value
+                                },
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 56.dp)
+                                    .clickable(
+                                        interactionSource = rowInteraction,
+                                        indication = ripple(),
+                                        role = Role.Button,
+                                    ) { exit { select(profile.id) } }
+                                    .padding(start = 12.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = if (chosen) palette.accent.copy(alpha = 0.22f) else palette.container,
+                                    contentColor = palette.onContainer,
+                                    modifier = Modifier.size(36.dp),
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(
+                                            imageVector = if (profile.app.isBlank()) Icons.Rounded.Dashboard else Icons.Rounded.Window,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                    }
                                 }
-                                Column(Modifier.weight(1f)) {
-                                    Text(profile.name, color = Ink, fontSize = 14.sp, fontWeight = FontWeight.SemiBold,
-                                        letterSpacing = 0.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                    if (profile.app.isNotBlank()) Text(profile.app, color = SoftInk,
-                                        fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Text(
+                                        text = profile.name,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    if (profile.app.isNotBlank()) {
+                                        Text(
+                                            text = profile.app,
+                                            color = if (chosen) palette.onContainer.copy(alpha = 0.8f) else MaterialTheme.colorScheme.onSurfaceVariant,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
                                 }
-                                if (chosen) Box(Modifier.size(6.dp).background(tint, CircleShape))
+                                if (chosen) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.CheckCircle,
+                                        contentDescription = "Active profile",
+                                        tint = palette.accent,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                }
+                                IconButton(onClick = { editor = profile }) {
+                                    Icon(Icons.Rounded.MoreHoriz, "Edit " + profile.name)
+                                }
                             }
-                            ToolbarIcon(Icons.Rounded.MoreHoriz, "Edit " + profile.name) { editor = profile }
                         }
                     }
                 }
             }
 
-            if (split) Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                ProfilesList(Modifier.weight(.9f).heightIn(max = railHeight))
-                ProfilePreview(active, Modifier.weight(1.1f).heightIn(max = railHeight))
-            } else ProfilesList(Modifier.fillMaxWidth().heightIn(max = railHeight))
+            if (split) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                    ProfilesList(Modifier.weight(0.95f).heightIn(max = railHeight))
+                    ProfilePreview(active, Modifier.weight(1.05f).heightIn(max = railHeight))
+                }
+            } else {
+                ProfilesList(Modifier.fillMaxWidth().heightIn(max = railHeight))
+            }
         }
     }
 
@@ -89,20 +162,61 @@ fun ProfilePicker(
         var label by remember(original.id) { mutableStateOf(original.name) }
         var app by remember(original.id) { mutableStateOf(original.app) }
         var confirmDelete by remember(original.id) { mutableStateOf(false) }
-        AeroDialog(if (original.name.isBlank()) "New profile" else "Edit profile", { editor = null }, actions = {
-            if (profiles.size > 1 && profiles.any { it.id == original.id }) {
-                if (confirmDelete) DialogAction("Delete profile", tint = Tint.Red.color) { delete(original.id); editor = null }
-                else Control("Delete", tint = Tint.Red.color) { confirmDelete = true }
+        DektaDialog(
+            title = if (original.name.isBlank()) "New profile" else "Edit profile",
+            dismiss = { editor = null },
+            actions = {
+                val exit = rememberDialogExit()
+                if (profiles.size > 1 && profiles.any { it.id == original.id }) {
+                    TextButton(
+                        onClick = {
+                            if (confirmDelete) {
+                                exit {
+                                    delete(original.id)
+                                    editor = null
+                                }
+                            } else confirmDelete = true
+                        },
+                        colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                    ) {
+                        Text(if (confirmDelete) "Confirm delete" else "Delete")
+                    }
+                    Spacer(Modifier.weight(1f))
+                }
+                TextButton(onClick = { exit { editor = null } }) { Text("Cancel") }
+                Button(
+                    enabled = label.isNotBlank(),
+                    onClick = {
+                        exit {
+                            save(original.copy(name = label.trim(), app = app.trim().substringAfterLast('\\').substringAfterLast('/')))
+                            editor = null
+                        }
+                    },
+                ) { Text("Save") }
+            },
+        ) {
+            DektaTextField(
+                label = "Name",
+                value = label,
+                onValueChange = { label = it.take(32) },
+                modifier = Modifier.fillMaxWidth(),
+            )
+            DektaTextField(
+                label = "Windows app (.exe)",
+                value = app,
+                onValueChange = { app = it.take(260) },
+                modifier = Modifier.fillMaxWidth(),
+            )
+            if (foreground.isNotBlank()) {
+                FilledTonalButton(
+                    onClick = { app = foreground.take(260) },
+                    shape = CircleShape,
+                ) {
+                    Icon(Icons.Rounded.Window, null, Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Use $foreground")
+                }
             }
-            DialogAction("Cancel") { editor = null }
-            DialogAction("Save", enabled = label.isNotBlank(), tint = Aqua) {
-                save(original.copy(name = label.trim(), app = app.trim().substringAfterLast('\\').substringAfterLast('/')))
-                editor = null
-            }
-        }) {
-            Field("Name", label, { label = it.take(32) }, Modifier.fillMaxWidth())
-            Field("Windows app (.exe)", app, { app = it.take(260) }, Modifier.fillMaxWidth())
-            if (foreground.isNotBlank()) Control("Use " + foreground) { app = foreground.take(260) }
         }
     }
 }
@@ -111,24 +225,56 @@ fun ProfilePicker(
 private fun ProfilePreview(profile: Profile, modifier: Modifier) {
     val first = profile.pages.firstOrNull()
     val tiles = first?.tiles.orEmpty().take(8)
-    val tint = tiles.firstOrNull()?.tint?.color ?: Aqua
-    Column(modifier
-        .background(Brush.linearGradient(listOf(tint.copy(alpha = .17f), Midnight.copy(alpha = .86f))), RoundedCornerShape(19.dp))
-        .padding(14.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
-        Text(profile.name, color = Ink, fontSize = 22.sp, fontWeight = FontWeight.SemiBold, letterSpacing = (-.4).sp,
-            maxLines = 1, overflow = TextOverflow.Ellipsis)
-        if (first != null) Text(first.name + if (profile.pages.size > 1) "  ·  " + profile.pages.size + " pages" else "",
-            color = SoftInk, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        val preview = tiles.ifEmpty { listOf(Tile(icon = TileIcon(Glyph.Plus))) }
-        preview.chunked(4).forEach { row ->
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                row.forEach { tile ->
-                    Box(Modifier.weight(1f).height(42.dp).gel(tile.tint.color, radius = 9f,
-                        dim = tile.kind == TileKind.Toggle), contentAlignment = Alignment.Center) {
-                        Icon(tile.icon.glyph.vector, null, Modifier.size(16.dp), tint = tile.tint.color)
+    Surface(
+        modifier = modifier,
+        shape = MaterialTheme.shapes.large,
+        color = MaterialTheme.colorScheme.surfaceContainerHighest,
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = profile.name,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (first != null) {
+                    Text(
+                        text = first.name + if (profile.pages.size > 1) " · " + profile.pages.size + " pages" else "",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        style = MaterialTheme.typography.bodySmall,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+            val preview = tiles.ifEmpty { listOf(Tile(icon = TileIcon(Glyph.Plus))) }
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                preview.chunked(4).forEach { row ->
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        row.forEach { tile ->
+                            val palette = tile.tint.palette()
+                            Surface(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(44.dp),
+                                shape = RoundedCornerShape(12.dp),
+                                color = palette.container,
+                                contentColor = palette.onContainer,
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(tile.icon.glyph.vector, null, Modifier.size(18.dp))
+                                }
+                            }
+                        }
+                        repeat(4 - row.size) { Spacer(Modifier.weight(1f)) }
                     }
                 }
-                repeat(4 - row.size) { Spacer(Modifier.weight(1f)) }
             }
         }
     }

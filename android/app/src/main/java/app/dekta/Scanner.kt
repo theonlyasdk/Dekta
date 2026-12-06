@@ -14,21 +14,19 @@ import androidx.camera.core.Preview
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Image
-import androidx.compose.material3.Text
+import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -66,22 +64,54 @@ fun Scanner(dismiss: () -> Unit, onResult: (String) -> Boolean) {
             if (raw == null || !onResultLatest(raw)) problem = "Invalid QR"
         }
     }
-    AeroDialog("Scan QR", dismiss, actions = {
-        IconControl(Icons.Rounded.Image, "Scan image", onClick = { gallery.launch("image/*") })
-        Spacer(Modifier.weight(1f))
-        DialogAction("Cancel", onClick = dismiss)
-        if (problem != null) Control("Retry", tint = Aqua) {
-            if (allowed) { problem = null; retry++ } else camera.launch(Manifest.permission.CAMERA)
+    DektaDialog(
+        title = "Scan QR",
+        dismiss = dismiss,
+        actions = {
+            val exit = rememberDialogExit()
+            FilledTonalButton(onClick = { gallery.launch("image/*") }) {
+                Icon(Icons.Rounded.Image, null, Modifier.size(18.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("Gallery")
+            }
+            Spacer(Modifier.weight(1f))
+            TextButton(onClick = { exit(dismiss) }) { Text("Cancel") }
+            if (problem != null) {
+                Button(onClick = {
+                    if (allowed) {
+                        problem = null
+                        retry++
+                    } else camera.launch(Manifest.permission.CAMERA)
+                }) { Text("Retry") }
+            }
+        },
+    ) {
+        if (allowed) {
+            key(retry) {
+                CameraPreview(
+                    onResult = { text ->
+                        val accepted = onResultLatest(text)
+                        if (!accepted) problem = "Invalid QR"
+                        accepted
+                    },
+                    error = { problem = "Camera unavailable" },
+                )
+            }
         }
-    }) {
-        if (allowed) key(retry) {
-            CameraPreview(onResult = { text ->
-                val accepted = onResultLatest(text)
-                if (!accepted) problem = "Invalid QR"
-                accepted
-            }, error = { problem = "Camera unavailable" })
+        problem?.let { message ->
+            Surface(
+                shape = MaterialTheme.shapes.medium,
+                color = MaterialTheme.colorScheme.errorContainer,
+                contentColor = MaterialTheme.colorScheme.onErrorContainer,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text(
+                    text = message,
+                    style = MaterialTheme.typography.bodyMedium,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                )
+            }
         }
-        problem?.let { Text(it, color = Tint.Amber.color, fontSize = 13.sp) }
     }
 }
 
@@ -91,6 +121,7 @@ private fun CameraPreview(onResult: (String) -> Boolean, error: () -> Unit) {
     val lifecycle = LocalLifecycleOwner.current
     val result by rememberUpdatedState(onResult)
     val onError by rememberUpdatedState(error)
+    val reticleColor = MaterialTheme.colorScheme.primary
     val preview = remember {
         PreviewView(context).apply {
             implementationMode = PreviewView.ImplementationMode.COMPATIBLE
@@ -118,10 +149,13 @@ private fun CameraPreview(onResult: (String) -> Boolean, error: () -> Unit) {
             }.onFailure { onError() }
         }, main)
 
+        var luminance = ByteArray(0)
         analysis.setAnalyzer(worker) { image ->
             try {
                 if (!processing.get()) {
-                    val decoded = qrFromFrame(image)
+                    val needed = image.width * image.height
+                    if (luminance.size < needed) luminance = ByteArray(needed)
+                    val decoded = qrFromFrame(image, luminance)
                     if (decoded != null && processing.compareAndSet(false, true)) {
                         main.execute {
                             if (active.get() && !result(decoded)) preview.postDelayed({ processing.set(false) }, 900)
@@ -139,16 +173,23 @@ private fun CameraPreview(onResult: (String) -> Boolean, error: () -> Unit) {
         }
     }
 
-    Box(Modifier.fillMaxWidth().height(190.dp).clip(RoundedCornerShape(14.dp)).background(Midnight),
-        contentAlignment = Alignment.Center) {
-        AndroidView(factory = { preview }, modifier = Modifier.fillMaxSize())
-        Canvas(Modifier.size(104.dp)) {
-            val leg = 18.dp.toPx()
-            val stroke = 2.dp.toPx()
-            for (x in listOf(0f, size.width)) for (y in listOf(0f, size.height)) {
-                val corner = Offset(x, y)
-                drawLine(Aqua, corner, Offset(x + if (x == 0f) leg else -leg, y), stroke, StrokeCap.Round)
-                drawLine(Aqua, corner, Offset(x, y + if (y == 0f) leg else -leg), stroke, StrokeCap.Round)
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(190.dp),
+        shape = RoundedCornerShape(20.dp),
+        color = Color.Black,
+    ) {
+        Box(contentAlignment = Alignment.Center) {
+            AndroidView(factory = { preview }, modifier = Modifier.fillMaxSize())
+            Canvas(Modifier.size(104.dp)) {
+                val leg = 18.dp.toPx()
+                val stroke = 2.5.dp.toPx()
+                for (x in listOf(0f, size.width)) for (y in listOf(0f, size.height)) {
+                    val corner = Offset(x, y)
+                    drawLine(reticleColor, corner, Offset(x + if (x == 0f) leg else -leg, y), stroke, StrokeCap.Round)
+                    drawLine(reticleColor, corner, Offset(x, y + if (y == 0f) leg else -leg), stroke, StrokeCap.Round)
+                }
             }
         }
     }
@@ -156,7 +197,8 @@ private fun CameraPreview(onResult: (String) -> Boolean, error: () -> Unit) {
 
 private val hints = mapOf(DecodeHintType.POSSIBLE_FORMATS to listOf(BarcodeFormat.QR_CODE), DecodeHintType.TRY_HARDER to true)
 
-private fun qrFromFrame(image: ImageProxy): String? = runCatching {
+/** Reuses [data] as the luminance plane, so no frame-sized allocation happens per frame. */
+private fun qrFromFrame(image: ImageProxy, data: ByteArray): String? = runCatching {
     val plane = image.planes[0]
     val width = image.width
     val height = image.height
@@ -164,8 +206,10 @@ private fun qrFromFrame(image: ImageProxy): String? = runCatching {
     val stride = plane.pixelStride
     val src = plane.buffer
     val offset = src.position()
-    val data = ByteArray(width * height)
-    if (stride == 1) {
+    if (stride == 1 && rowStride == width) {
+        src.position(offset)
+        src.get(data, 0, width * height)
+    } else if (stride == 1) {
         repeat(height) { row ->
             src.position(offset + row * rowStride)
             src.get(data, row * width, width)

@@ -14,7 +14,7 @@ use std::{
     sync::{Arc, atomic::Ordering},
     time::{Duration, Instant},
 };
-use sysinfo::{Networks, System};
+use sysinfo::{CpuRefreshKind, Disks, MemoryRefreshKind, Networks, RefreshKind, System};
 use windows::{
     Media::Control::{
         GlobalSystemMediaTransportControlsSessionManager,
@@ -46,7 +46,14 @@ use windows::{
                 PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
             },
         },
-        UI::{Input::KeyboardAndMouse::*, Shell::ShellExecuteW, WindowsAndMessaging::*},
+        UI::{
+            Input::KeyboardAndMouse::*,
+            Shell::{
+                NIF_INFO, NIIF_INFO, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW, Shell_NotifyIconW,
+                ShellExecuteW,
+            },
+            WindowsAndMessaging::*,
+        },
     },
     core::{GUID, HRESULT, IUnknown, IUnknown_Vtbl, Interface, PCWSTR, PWSTR, w},
 };
@@ -702,28 +709,47 @@ pub fn start_telemetry(host: Arc<Host>) {
             if media_host.listeners.load(Ordering::Acquire) == 0 {
                 continue;
             }
+            let previous = std::mem::take(&mut last);
+            let previous_source = std::mem::take(&mut source);
             let result = tokio::task::spawn_blocking(move || {
                 let _com = Com::init().ok()?;
                 let manager = GlobalSystemMediaTransportControlsSessionManager::RequestAsync()
                     .ok()?
                     .join()
                     .ok()?;
-                sample_media(&manager, &last, &source).ok()
+                sample_media(&manager, &previous, &previous_source).ok()
             })
             .await
             .ok()
             .flatten();
-            (last, source) = result.unwrap_or_default();
-            media_host.publish(Event::NowPlaying(last.clone()));
+            let (next, next_source) = result.unwrap_or_default();
+            // Only republish when something actually changed; avoids cloning and
+            // re-serializing the album art every poll.
+            if next != last || next_source != source {
+                last = next;
+                source = next_source;
+                media_host.publish(Event::NowPlaying(last.clone()));
+            }
         }
     });
 
     tauri::async_runtime::spawn(async move {
-        let mut system = System::new();
+        // Populate the CPU list so per-core frequency is available for the deck meters.
+        let mut system = System::new_with_specifics(
+            RefreshKind::nothing()
+                .with_cpu(CpuRefreshKind::everything())
+                .with_memory(MemoryRefreshKind::everything()),
+        );
         let mut networks = Networks::new_with_refreshed_list();
         let gpu = Gpu::new();
+        let mut disks = Disks::new_with_refreshed_list();
+        let mut last_disks = Instant::now();
+        let (mut disk_free, mut disk_total) = disk_usage(&disks);
+        let (mut session_rx, mut session_tx) = (0_u64, 0_u64);
         let mut last_stats = Instant::now();
         let mut last_audio = Instant::now() - Duration::from_secs(1);
+        let mut last_gpu = Instant::now() - Duration::from_secs(2);
+        let mut gpu_level = None;
         let mut pid = u32::MAX;
         let mut was_idle = true;
         let mut interval = tokio::time::interval(Duration::from_millis(125));
@@ -767,18 +793,91 @@ pub fn start_telemetry(host: Arc<Host>) {
                 let rates = networks.values().fold((0_u64, 0_u64), |(rx, tx), network| {
                     (rx + network.received(), tx + network.transmitted())
                 });
+                // The PDH GPU query allocates and walks every engine; half the
+                // cadence is enough for a meter and halves that cost.
+                if last_gpu.elapsed() >= Duration::from_secs(2) || was_idle {
+                    gpu_level = gpu.as_ref().and_then(Gpu::sample);
+                    last_gpu = Instant::now();
+                }
+                session_rx = session_rx.saturating_add(rates.0);
+                session_tx = session_tx.saturating_add(rates.1);
+                if last_disks.elapsed() >= Duration::from_secs(15) {
+                    disks.refresh(true);
+                    let (free, total) = disk_usage(&disks);
+                    disk_free = free;
+                    disk_total = total;
+                    last_disks = Instant::now();
+                }
                 host.publish(Event::Stats(Stats {
                     cpu: Some((system.global_cpu_usage() / 100.0).clamp(0.0, 1.0)),
                     ram: (system.total_memory() > 0).then(|| {
                         (system.used_memory() as f32 / system.total_memory() as f32).clamp(0.0, 1.0)
                     }),
-                    gpu: gpu.as_ref().and_then(Gpu::sample),
+                    gpu: gpu_level,
                     rx_bps: (rates.0 as f64 / elapsed) as u64,
                     tx_bps: (rates.1 as f64 / elapsed) as u64,
+                    ram_used_bytes: system.used_memory(),
+                    ram_total_bytes: system.total_memory(),
+                    cpu_mhz: system
+                        .cpus()
+                        .first()
+                        .map_or(0, |cpu| cpu.frequency().min(u32::MAX as u64) as u32),
+                    disk_free_bytes: disk_free,
+                    disk_total_bytes: disk_total,
+                    uptime_secs: System::uptime(),
+                    session_rx_bytes: session_rx,
+                    session_tx_bytes: session_tx,
                 }));
                 last_stats = Instant::now();
             }
             was_idle = false;
+        }
+    });
+}
+
+fn disk_usage(disks: &Disks) -> (u64, u64) {
+    disks.iter().fold((0_u64, 0_u64), |(free, total), disk| {
+        (
+            free.saturating_add(disk.available_space()),
+            total.saturating_add(disk.total_space()),
+        )
+    })
+}
+
+fn write_wide(dst: &mut [u16], text: &str) {
+    let mut i = 0;
+    for ch in text.encode_utf16() {
+        if i + 1 >= dst.len() {
+            break;
+        }
+        dst[i] = ch;
+        i += 1;
+    }
+    if i < dst.len() {
+        dst[i] = 0;
+    }
+}
+
+pub fn notify_tray_minimized(hwnd_raw: isize) {
+    if hwnd_raw == 0 {
+        return;
+    }
+    std::thread::spawn(move || {
+        let mut data = NOTIFYICONDATAW {
+            cbSize: size_of::<NOTIFYICONDATAW>() as u32,
+            hWnd: HWND(hwnd_raw as *mut _),
+            uID: 0xDE17A,
+            uFlags: NIF_INFO,
+            dwInfoFlags: NIIF_INFO,
+            ..Default::default()
+        };
+        write_wide(&mut data.szInfoTitle, "Dekta");
+        write_wide(&mut data.szInfo, "Dekta is still running in the system tray.");
+        unsafe {
+            if Shell_NotifyIconW(NIM_ADD, &data).as_bool() {
+                std::thread::sleep(Duration::from_secs(7));
+                let _ = Shell_NotifyIconW(NIM_DELETE, &data);
+            }
         }
     });
 }

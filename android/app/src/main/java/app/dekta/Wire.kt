@@ -181,6 +181,14 @@ sealed interface Event {
         val gpu: Float? = null,
         @SerialName("rx_bps") val rxBps: Long = 0,
         @SerialName("tx_bps") val txBps: Long = 0,
+        @SerialName("ram_used_bytes") val ramUsedBytes: Long = 0,
+        @SerialName("ram_total_bytes") val ramTotalBytes: Long = 0,
+        @SerialName("cpu_mhz") val cpuMhz: Int = 0,
+        @SerialName("disk_free_bytes") val diskFreeBytes: Long = 0,
+        @SerialName("disk_total_bytes") val diskTotalBytes: Long = 0,
+        @SerialName("uptime_secs") val uptimeSecs: Long = 0,
+        @SerialName("session_rx_bytes") val sessionRxBytes: Long = 0,
+        @SerialName("session_tx_bytes") val sessionTxBytes: Long = 0,
     ) : Event
 
     @Serializable @SerialName("now_playing")

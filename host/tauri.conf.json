@@ -10,10 +10,10 @@
       {
         "label": "main",
         "title": "Dekta",
-        "width": 410,
-        "height": 570,
-        "minWidth": 370,
-        "minHeight": 430,
+        "width": 440,
+        "height": 650,
+        "minWidth": 380,
+        "minHeight": 480,
         "visible": false,
         "center": true
       }
