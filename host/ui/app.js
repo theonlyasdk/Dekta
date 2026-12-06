@@ -150,8 +150,6 @@ function buildStatusPopoverBody(view) {
     ["Connected", `${view.connected} active`],
     ["Paired devices", String(view.devices.length)],
     ["TLS key", fpText],
-    ["Startup", view.startup ? "Starts with Windows" : "Manual launch"],
-    ["Tray", view.close_to_tray ? "Closes to tray" : "Exits on close"],
   ];
 
   for (const [label, value] of rows) {
@@ -187,8 +185,6 @@ function setStatus(view) {
     view.connected,
     view.fingerprint,
     view.devices.length,
-    view.startup,
-    view.close_to_tray,
   ]);
   if (popoverKey !== lastPopoverKey) {
     lastPopoverKey = popoverKey;

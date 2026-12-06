@@ -85,6 +85,10 @@ body {
   image-rendering: pixelated;
 }
 
+.bs-popover-bottom:has(.popover-header) > .popover-arrow::after {
+  border-bottom-color: var(--bs-popover-header-bg);
+}
+
 dialog.pairing-dialog {
   width: calc(100vw - 2rem);
   max-width: 340px;
