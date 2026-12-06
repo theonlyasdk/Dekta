@@ -310,9 +310,23 @@ private fun SettingsScreen(
                                     GroupDivider()
                                     DektaSwitchRow(
                                         label = "Lock layout",
-                                        subtitle = "Prevent long-press editing on deck tiles",
+                                        subtitle = "Prevent moving or editing deck tiles",
                                         checked = deck.preferences.lockLayout,
                                         onCheckedChange = { value -> model.settings { it.copy(lockLayout = value) } },
+                                    )
+                                    GroupDivider()
+                                    DektaSwitchRow(
+                                        label = "Long-press to edit",
+                                        subtitle = "Enter edit mode by long-pressing a deck tile",
+                                        checked = deck.preferences.longPressToEdit,
+                                        onCheckedChange = { value -> model.settings { it.copy(longPressToEdit = value) } },
+                                    )
+                                    GroupDivider()
+                                    DektaSwitchRow(
+                                        label = "Now Playing opens detail",
+                                        subtitle = "Tap Now Playing tile for full controls instead of play/pause",
+                                        checked = deck.preferences.nowPlayingTapOpensDetail,
+                                        onCheckedChange = { value -> model.settings { it.copy(nowPlayingTapOpensDetail = value) } },
                                     )
                                 }
                             }
@@ -334,58 +348,6 @@ private fun SettingsScreen(
                                             icon = { Icons.Rounded.Speed },
                                             onSelect = { rate -> model.settings { it.copy(updateRate = rate) } },
                                             modifier = Modifier.fillMaxWidth(),
-                                        )
-                                    }
-                                }
-                                SettingsGroup("Deck presets") {
-                                    val presets = remember { DeckPresets.all() }
-                                    var pending by remember { mutableStateOf<DeckPreset?>(null) }
-                                    presets.forEachIndexed { index, preset ->
-                                        if (index > 0) GroupDivider()
-                                        Row(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .clickable { pending = preset }
-                                                .padding(horizontal = 14.dp, vertical = 12.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                        ) {
-                                            Column(Modifier.weight(1f)) {
-                                                Text(
-                                                    text = preset.name,
-                                                    style = MaterialTheme.typography.bodyLarge,
-                                                    color = MaterialTheme.colorScheme.onSurface,
-                                                )
-                                                Text(
-                                                    text = preset.detail,
-                                                    style = MaterialTheme.typography.bodySmall,
-                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                )
-                                            }
-                                            Icon(
-                                                imageVector = Icons.Rounded.Add,
-                                                contentDescription = null,
-                                                modifier = Modifier.size(18.dp),
-                                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            )
-                                        }
-                                    }
-                                    pending?.let { preset ->
-                                        AlertDialog(
-                                            onDismissRequest = { pending = null },
-                                            title = { Text("Apply ${preset.name}?") },
-                                            text = { Text("This replaces the pages of your current deck.") },
-                                            confirmButton = {
-                                                TextButton(
-                                                    onClick = {
-                                                        model.applyPreset(preset)
-                                                        pending = null
-                                                    },
-                                                ) { Text("Apply") }
-                                            },
-                                            dismissButton = {
-                                                TextButton(onClick = { pending = null }) { Text("Cancel") }
-                                            },
                                         )
                                     }
                                 }

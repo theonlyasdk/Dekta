@@ -16,6 +16,7 @@ import androidx.compose.animation.animateBounds
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.VectorConverter
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloat
@@ -72,6 +73,7 @@ import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.LookaheadScope
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalLayoutDirection
@@ -183,6 +185,7 @@ fun DeckHome(
     // including each frame while paging or scrolling.
     val pages = remember(profile, folders) { pagesAt(profile, folders) }
     val scope = rememberCoroutineScope()
+    val context = LocalContext.current
     val snackbarHostState = remember { SnackbarHostState() }
 
     val notice by model.notice.collectAsStateWithLifecycle()
@@ -223,7 +226,11 @@ fun DeckHome(
         }
     }
 
-    fun activate(tile: Tile) {
+    fun openDetail(pageId: String, tile: Tile) {
+        context.startActivity(TileDetailActivity.intent(context, profile.id, folders, pageId, tile.id))
+    }
+
+    fun activate(pageId: String, tile: Tile) {
         feedback()
         when (tile.kind) {
             TileKind.Folder -> enterFolder(tile)
@@ -257,9 +264,15 @@ fun DeckHome(
                     }
                 }
             }
+            TileKind.Meter, TileKind.Clock -> openDetail(pageId, tile)
             TileKind.NowPlaying -> {
-                if (connection.link.value.status == LinkStatus.Online) connection.press(tile.id, Action.Media(MediaOperation.PlayPause))
-                else pairing = true
+                if (local.preferences.nowPlayingTapOpensDetail) {
+                    openDetail(pageId, tile)
+                } else if (connection.link.value.status == LinkStatus.Online) {
+                    connection.press(tile.id, Action.Media(MediaOperation.PlayPause))
+                } else {
+                    pairing = true
+                }
             }
             else -> Unit
         }
@@ -298,6 +311,7 @@ fun DeckHome(
             val pager = rememberPagerState(initialPage) { pages.size }
             val page = pages[pager.currentPage.coerceIn(pages.indices)]
             var activeDrag by remember { mutableStateOf<ActiveDrag?>(null) }
+            val dropOrigins = remember { mutableStateMapOf<String, Offset>() }
             var overlayCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
             var pagerBoundsRoot by remember { mutableStateOf(Rect.Zero) }
             val gridMetrics = remember { mutableStateMapOf<String, GridMetrics>() }
@@ -398,6 +412,7 @@ fun DeckHome(
                                 editing = editing,
                                 fullscreen = fullscreen,
                                 lockLayout = local.preferences.lockLayout,
+                                longPressToEdit = local.preferences.longPressToEdit,
                                 selectedTileId = selectedTileId,
                                 activeDragTileId = activeDrag?.tile?.id,
                                 gridDensity = local.preferences.gridDensity,
@@ -421,10 +436,13 @@ fun DeckHome(
                                 onUpdateDrag = { movement, pointerRoot ->
                                     activeDrag = activeDrag?.copy(movement = movement, pointerRoot = pointerRoot)
                                 },
-                                onFinishDrag = { nextSelected ->
+                                onFinishDrag = { nextSelected, tileId, dropInGrid ->
+                                    if (dropInGrid != null) dropOrigins[tileId] = dropInGrid
                                     activeDrag = null
                                     selectedTileId = nextSelected
                                 },
+                                dropOriginForTile = { tid -> dropOrigins[tid] },
+                                onConsumeDropOrigin = { tid -> dropOrigins.remove(tid) },
                                 onBack = ::exitFolder,
                                 onAdd = {
                                     if (item.tiles.isNotEmpty()) heldProfile = profile.id
@@ -436,9 +454,10 @@ fun DeckHome(
                                         selectedTileId = null
                                         tileEditor = EditTile(item.id, tile)
                                     } else {
-                                        activate(tile)
+                                        activate(item.id, tile)
                                     }
                                 },
+                                onInspectTile = { tile -> openDetail(item.id, tile) },
                                 onReorder = { from, to ->
                                     model.tiles(profile.id, folders, item.id) { tiles ->
                                         val source = tiles.indexOfFirst { it.id == from }
@@ -556,6 +575,7 @@ fun DeckHome(
                                                         Icon(Icons.Rounded.ArrowDropDown, null, Modifier.size(18.dp))
                                                     }
                                                 }
+                                                var pendingPreset by remember { mutableStateOf<DeckPreset?>(null) }
                                                 DropdownMenu(
                                                     expanded = profileMenu,
                                                     onDismissRequest = { profileMenu = false },
@@ -601,6 +621,45 @@ fun DeckHome(
                                                         modifier = Modifier.padding(vertical = 4.dp),
                                                         color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f),
                                                     )
+                                                    Text(
+                                                        text = "Deck presets",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                                                    )
+                                                    DeckPresets.all().forEach { preset ->
+                                                        DropdownMenuItem(
+                                                            text = {
+                                                                Column {
+                                                                    Text(
+                                                                        text = preset.name,
+                                                                        color = MaterialTheme.colorScheme.onSurface,
+                                                                    )
+                                                                    Text(
+                                                                        text = preset.detail,
+                                                                        style = MaterialTheme.typography.labelSmall,
+                                                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                                    )
+                                                                }
+                                                            },
+                                                            leadingIcon = {
+                                                                Icon(
+                                                                    imageVector = Icons.Rounded.AutoAwesome,
+                                                                    contentDescription = null,
+                                                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                                    modifier = Modifier.size(18.dp),
+                                                                )
+                                                            },
+                                                            onClick = {
+                                                                profileMenu = false
+                                                                pendingPreset = preset
+                                                            },
+                                                        )
+                                                    }
+                                                    HorizontalDivider(
+                                                        modifier = Modifier.padding(vertical = 4.dp),
+                                                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f),
+                                                    )
                                                     DropdownMenuItem(
                                                         text = {
                                                             Text(
@@ -620,6 +679,26 @@ fun DeckHome(
                                                         onClick = {
                                                             profileMenu = false
                                                             profiles = true
+                                                        },
+                                                    )
+                                                }
+                                                pendingPreset?.let { preset ->
+                                                    AlertDialog(
+                                                        onDismissRequest = { pendingPreset = null },
+                                                        title = { Text("Apply ${preset.name}?") },
+                                                        text = { Text("This replaces the pages of your current deck.") },
+                                                        confirmButton = {
+                                                            TextButton(
+                                                                onClick = {
+                                                                    folders = emptyList()
+                                                                    selectedTileId = null
+                                                                    model.applyPreset(preset)
+                                                                    pendingPreset = null
+                                                                },
+                                                            ) { Text("Apply") }
+                                                        },
+                                                        dismissButton = {
+                                                            TextButton(onClick = { pendingPreset = null }) { Text("Cancel") }
                                                         },
                                                     )
                                                 }
@@ -879,26 +958,6 @@ fun DeckHome(
         }
     }
 
-    if (profiles) {
-        ProfilePicker(
-            profiles = local.profiles,
-            selected = profile.id,
-            foreground = foreground,
-            dismiss = { profiles = false },
-            select = {
-                if (editing) heldProfile = it
-                manualForApp = foreground
-                model.select(it)
-                profiles = false
-            },
-            save = model::profile,
-            delete = {
-                model.deleteProfile(it)
-                if (heldProfile == it) heldProfile = null
-            },
-        )
-    }
-
     if (pairing) {
         val problem = link.problem
         val status = problem ?: when (link.status) {
@@ -995,6 +1054,31 @@ fun DeckHome(
             } else false
         })
     }
+
+        AnimatedVisibility(
+            visible = profiles,
+            modifier = Modifier.zIndex(20f),
+            enter = if (motion) slideInVertically(spring(dampingRatio = 0.84f, stiffness = 420f)) { it } else EnterTransition.None,
+            exit = if (motion) slideOutVertically(tween(200)) { it } else ExitTransition.None,
+        ) {
+            ProfilePicker(
+                profiles = local.profiles,
+                selected = profile.id,
+                foreground = foreground,
+                dismiss = { profiles = false },
+                select = {
+                    if (editing) heldProfile = it
+                    manualForApp = foreground
+                    model.select(it)
+                    profiles = false
+                },
+                save = model::profile,
+                delete = {
+                    model.deleteProfile(it)
+                    if (heldProfile == it) heldProfile = null
+                },
+            )
+        }
 
         AnimatedVisibility(
             visible = tileEditor != null,
@@ -1228,12 +1312,20 @@ private fun LeftEdgeRail(
 
         // Center-right of rail (clears camera hole): vertical page dots indicator
         if (pages.size > 1) {
+            val (pillInteraction, pillScale) = rememberLiquidPress()
             Surface(
+                onClick = { onSelectPage((currentPage + 1) % pages.size) },
+                interactionSource = pillInteraction,
                 shape = CircleShape,
                 color = MaterialTheme.colorScheme.surfaceContainer,
                 modifier = Modifier
                     .align(Alignment.CenterEnd)
-                    .padding(end = 2.dp),
+                    .padding(end = 2.dp)
+                    .graphicsLayer {
+                        scaleX = pillScale.value
+                        scaleY = pillScale.value
+                    }
+                    .semantics { contentDescription = "Next page" },
             ) {
                 Column(
                     modifier = Modifier.padding(horizontal = 5.dp, vertical = 10.dp),
@@ -1259,8 +1351,7 @@ private fun LeftEdgeRail(
                                 .height(dotHeight)
                                 .clip(CircleShape)
                                 .background(color)
-                                .semantics { contentDescription = item.name }
-                                .clickable { onSelectPage(index) },
+                                .semantics { contentDescription = item.name },
                         )
                     }
                 }
@@ -1429,6 +1520,7 @@ private fun DeckGrid(
     editing: Boolean,
     fullscreen: Boolean,
     lockLayout: Boolean,
+    longPressToEdit: Boolean,
     selectedTileId: String?,
     activeDragTileId: String?,
     gridDensity: GridDensity,
@@ -1446,10 +1538,13 @@ private fun DeckGrid(
     onSelectTile: (String?) -> Unit,
     onEnterEditAndStartDrag: (ActiveDrag) -> Unit,
     onUpdateDrag: (Offset, Offset) -> Unit,
-    onFinishDrag: (String?) -> Unit,
+    onFinishDrag: (String?, String, Offset?) -> Unit,
+    dropOriginForTile: (String) -> Offset?,
+    onConsumeDropOrigin: (String) -> Unit,
     onBack: () -> Unit,
     onAdd: () -> Unit,
     onClick: (Tile) -> Unit,
+    onInspectTile: (Tile) -> Unit,
     onReorder: (String, String) -> Unit,
     onCrossPageDrop: (String, String, String, String?) -> Unit,
     onResize: (String, Int, Int) -> Unit,
@@ -1472,28 +1567,30 @@ private fun DeckGrid(
         }
         val layout = remember(itemList, columns) { positionTiles(itemList, columns) }
         val rows = layout.maxOfOrNull { it.y + it.h } ?: 1
-        // Compute tile height proportional to viewport height (below floating top pills) with no wasted bottom space
         val headerClearance = 56.dp + screenPad
-        val cellHeight = ((maxHeight - headerClearance - screenPad - gap) / 2f).coerceIn(72.dp, 180.dp)
-        val contentHeight = cellHeight * rows + gap * (rows - 1)
         val motion = rememberMotionEnabled()
         val topReserve by animateDpAsState(
             targetValue = if (fullscreen) screenPad else headerClearance,
             animationSpec = if (motion) spring(dampingRatio = 0.84f, stiffness = 460f) else snap(),
             label = "Grid top clearance",
         )
+        // Compute tile height proportional to viewport height (below floating top pills) with no wasted bottom space
+        val cellHeight = ((maxHeight - topReserve - screenPad - gap) / 2f).coerceIn(72.dp, 260.dp)
+        val contentHeight = cellHeight * rows + gap * (rows - 1)
         val vertical = rememberScrollState()
         val density = LocalDensity.current
         var gridCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
         val latestLayout by rememberUpdatedState(layout)
         val latestEditing by rememberUpdatedState(editing)
         val latestLockLayout by rememberUpdatedState(lockLayout)
+        val latestLongPressToEdit by rememberUpdatedState(longPressToEdit)
         val latestSelectedTileId by rememberUpdatedState(selectedTileId)
         val latestReorder by rememberUpdatedState(onReorder)
         val latestCrossPageDrop by rememberUpdatedState(onCrossPageDrop)
         val latestResize by rememberUpdatedState(onResize)
         val latestFeedback by rememberUpdatedState(feedback)
         val latestSelectTile by rememberUpdatedState(onSelectTile)
+        val latestInspectTile by rememberUpdatedState(onInspectTile)
         val rowStep = with(density) { (cellHeight + gap).toPx() }
         val columnStep = with(density) { (cellWidth + gap).toPx() }
         val emptyHome = emptyTiles && !folders
@@ -1555,10 +1652,23 @@ private fun DeckGrid(
                         val isRealTile = tile.id != ADD_TILE && tile.id != BACK_TILE
                         val origin = Offset(entry.x * columnStep, entry.y * rowStep)
                         val travel = remember { Animatable(origin, Offset.VectorConverter) }
-                        val springSpec = spring<Offset>(dampingRatio = 0.72f, stiffness = 460f)
+                        val reorderSpec = if (motion) {
+                            spring<Offset>(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = 520f)
+                        } else {
+                            snap()
+                        }
                         val isHeldByDrag = activeDragTileId == tile.id
-                        LaunchedEffect(origin, isHeldByDrag) {
-                            if (!isHeldByDrag) travel.animateTo(origin, springSpec)
+                        LaunchedEffect(origin, isHeldByDrag, motion) {
+                            if (!isHeldByDrag) {
+                                val dropOffset = dropOriginForTile(tile.id)
+                                if (dropOffset != null) {
+                                    onConsumeDropOrigin(tile.id)
+                                    travel.snapTo(dropOffset)
+                                }
+                                if (travel.value != origin) {
+                                    travel.animateTo(origin, reorderSpec)
+                                }
+                            }
                         }
                         val tileWidthDp = span(cellWidth, gap, entry.w)
                         val tileHeightDp = span(cellHeight, gap, entry.h) - 2.dp
@@ -1571,10 +1681,10 @@ private fun DeckGrid(
                             .size(tileWidthDp, tileHeightDp)
                             .alpha(if (isHeldByDrag) 0f else 1f)
 
-                        val gesture = if (isRealTile && editing) {
+                        val gesture = if (isRealTile) {
                             Modifier
                                 .onGloballyPositioned { tileCoords = it }
-                                .pointerInput(tile.id, page.id, tileWidthDp, tileHeightDp, editing) {
+                                .pointerInput(tile.id, page.id, tileWidthDp, tileHeightDp) {
                                     awaitEachGesture {
                                         val down = awaitFirstDown(requireUnconsumed = false)
                                         val startedInEdit = latestEditing
@@ -1596,6 +1706,11 @@ private fun DeckGrid(
                                                 true
                                             }
                                             if (cancelledEarly != null) return@awaitEachGesture
+                                            if (!latestLongPressToEdit) {
+                                                latestFeedback()
+                                                latestInspectTile(tile)
+                                                return@awaitEachGesture
+                                            }
                                         } else {
                                             var lifted = false
                                             withTimeoutOrNull(viewConfiguration.longPressTimeoutMillis) {
@@ -1721,9 +1836,16 @@ private fun DeckGrid(
                                                 latestCrossPageDrop(page.id, dropPageId, tile.id, target?.tile?.id)
                                             }
                                             // Haptic on release for both same-page and cross-page drops.
+                                            val dropInGrid = if (finalDrag != null) {
+                                                val targetMetrics = metricsForPage(dropPageId)
+                                                if (targetMetrics != null) {
+                                                    val dropRootTopLeft = overlayOriginProvider() + finalDrag.startOverlayTopLeft + finalDrag.movement
+                                                    dropRootTopLeft - targetMetrics.rootOrigin
+                                                } else null
+                                            } else null
                                             latestFeedback()
                                             android.util.Log.d("DektaHaptic", "drop ${tile.id} page=$dropPageId selected=$nextSelected")
-                                            onFinishDrag(nextSelected)
+                                            onFinishDrag(nextSelected, tile.id, dropInGrid)
                                         }
                                     }
                                 }
@@ -1749,7 +1871,18 @@ private fun DeckGrid(
                                     else -> if (!editing) onClick(tile)
                                 }
                             },
-                            longClick = null,
+                            longClick = if (!editing && !longPressToEdit && isRealTile) {
+                                {
+                                    feedback()
+                                    onInspectTile(tile)
+                                }
+                            } else null,
+                            onInspect = if (!editing && tile.kind == TileKind.NowPlaying) {
+                                {
+                                    feedback()
+                                    onInspectTile(tile)
+                                }
+                            } else null,
                             feedback = feedback,
                         )
                     }

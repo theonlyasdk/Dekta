@@ -149,6 +149,8 @@ data class Preferences(
     val autoSwitchProfile: Boolean = true,
     val confirmPower: Boolean = false,
     val lockLayout: Boolean = false,
+    val longPressToEdit: Boolean = true,
+    val nowPlayingTapOpensDetail: Boolean = false,
     val keepAwake: Boolean = true,
     val dimIdle: Boolean = false,
     val idleDelay: IdleDelay = IdleDelay.Medium,

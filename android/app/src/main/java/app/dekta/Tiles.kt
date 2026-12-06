@@ -108,7 +108,7 @@ val Glyph.vector: ImageVector get() = when (this) {
 }
 
 @Composable
-private fun DecodedImage(data: String?, modifier: Modifier, description: String? = null) {
+internal fun DecodedImage(data: String?, modifier: Modifier, description: String? = null) {
     val bitmap by produceState<androidx.compose.ui.graphics.ImageBitmap?>(null, data) {
         value = null
         if (data != null) value = withContext(Dispatchers.IO) {
@@ -173,7 +173,7 @@ fun Action?.hasToggleFeedback(): Boolean = when (this) {
     else -> false
 }
 
-private fun Event.State.faderValue(action: Action?): Float? = when (action) {
+internal fun Event.State.faderValue(action: Action?): Float? = when (action) {
     is Action.AppVolume -> application(action.app)?.volume
     is Action.Volume -> volume
     else -> null
@@ -191,6 +191,7 @@ fun DeckTile(
     cornerRadiusDp: Int = 24,
     click: () -> Unit,
     longClick: (() -> Unit)? = null,
+    onInspect: (() -> Unit)? = null,
     feedback: () -> Unit,
 ) {
     val isAddTile = tile.id == ADD_TILE
@@ -402,7 +403,7 @@ fun DeckTile(
                                 )
                                 TileKind.Meter -> Meter(tile, palette, connection)
                                 TileKind.Clock -> Clock(tile, palette, showLabels)
-                                TileKind.NowPlaying -> Media(tile, palette, connection)
+                                TileKind.NowPlaying -> Media(tile, palette, connection, onInspect = if (!editing) onInspect else null)
                                 else -> Unit
                             }
                         }
@@ -655,7 +656,7 @@ private fun MicroTrend(values: List<Float>, color: Color, modifier: Modifier) {
 }
 
 @Composable
-private fun Sparkline(values: List<Float>, color: Color, modifier: Modifier) {
+internal fun Sparkline(values: List<Float>, color: Color, modifier: Modifier) {
     Canvas(modifier) {
         if (values.size < 2) return@Canvas
         val stepX = size.width / (values.size - 1)
@@ -681,7 +682,7 @@ private fun Sparkline(values: List<Float>, color: Color, modifier: Modifier) {
     }
 }
 
-private fun detailFor(widget: Widget, stats: Event.Stats): String? = when (widget) {
+internal fun detailFor(widget: Widget, stats: Event.Stats): String? = when (widget) {
     Widget.CPU -> stats.cpuMhz.takeIf { it > 0 }?.let { mhz ->
         if (mhz >= 1000) "%.2f GHz".format(mhz / 1000f) else "$mhz MHz"
     }
@@ -694,9 +695,9 @@ private fun detailFor(widget: Widget, stats: Event.Stats): String? = when (widge
     else -> null
 }
 
-private const val GIB = 1_073_741_824.0
+internal const val GIB = 1_073_741_824.0
 
-private fun meterValue(widget: Widget, stats: Event.Stats): Float? = when (widget) {
+internal fun meterValue(widget: Widget, stats: Event.Stats): Float? = when (widget) {
     Widget.CPU -> stats.cpu
     Widget.RAM -> stats.ram
     Widget.GPU -> stats.gpu
@@ -706,7 +707,7 @@ private fun meterValue(widget: Widget, stats: Event.Stats): Float? = when (widge
     Widget.Network, Widget.Uptime -> null
 }
 
-private fun percentText(value: Float?): String = when {
+internal fun percentText(value: Float?): String = when {
     value == null -> "—"
     value * 100f < 10f -> "%.1f%%".format(value * 100f)
     else -> (value * 100f).roundToInt().toString() + "%"
@@ -719,7 +720,7 @@ private fun meterDescription(tile: Tile, stats: Event.Stats): String = when (til
     else -> tile.widget.label + " " + percentText(meterValue(tile.widget, stats))
 }
 
-private fun duration(seconds: Long): String = when {
+internal fun duration(seconds: Long): String = when {
     seconds <= 0 -> "—"
     seconds >= 86_400 -> "%dd %dh".format(seconds / 86_400, seconds % 86_400 / 3600)
     seconds >= 3_600 -> "%dh %dm".format(seconds / 3600, seconds % 3600 / 60)
@@ -727,7 +728,7 @@ private fun duration(seconds: Long): String = when {
     else -> "${seconds}s"
 }
 
-private fun bytesText(bytes: Long): String = when {
+internal fun bytesText(bytes: Long): String = when {
     bytes >= 1_073_741_824 -> "%.1f GB".format(bytes / GIB)
     bytes >= 1_048_576 -> "%.0f MB".format(bytes / 1_048_576.0)
     bytes >= 1024 -> "%.0f KB".format(bytes / 1024.0)
@@ -740,14 +741,19 @@ private fun compactRate(bytes: Long): String = when {
     else -> "${bytes}B/s"
 }
 
-private fun rate(bytes: Long): String = when {
+internal fun rate(bytes: Long): String = when {
     bytes >= 1_048_576 -> "%.1f MB/s".format(bytes / 1_048_576.0)
     bytes >= 1024 -> "%.0f KB/s".format(bytes / 1024.0)
     else -> "$bytes B/s"
 }
 
 @Composable
-private fun Media(tile: Tile, palette: TilePalette, connection: Connection) {
+private fun Media(
+    tile: Tile,
+    palette: TilePalette,
+    connection: Connection,
+    onInspect: (() -> Unit)? = null,
+) {
     val media by connection.media.collectAsStateWithLifecycle()
     val motion = rememberMotionEnabled()
     val artSize = if (tile.rows >= 2) 58.dp else 46.dp
@@ -810,6 +816,23 @@ private fun Media(tile: Tile, palette: TilePalette, connection: Connection) {
                         imageVector = if (media.playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
                         contentDescription = if (media.playing) "Playing" else "Paused",
                         modifier = Modifier.size(18.dp),
+                    )
+                }
+            }
+        }
+        if (onInspect != null) {
+            Surface(
+                onClick = onInspect,
+                shape = CircleShape,
+                color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(28.dp),
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = Icons.Rounded.OpenInFull,
+                        contentDescription = "Open Now Playing details",
+                        modifier = Modifier.size(14.dp),
                     )
                 }
             }
