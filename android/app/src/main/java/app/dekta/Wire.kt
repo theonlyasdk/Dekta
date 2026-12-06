@@ -173,6 +173,16 @@ sealed interface Event {
         val apps: List<AppAudio> = emptyList(),
     ) : Event
 
+    @Serializable
+    data class DiskInfo(
+        val mount: String = "",
+        val name: String = "",
+        @SerialName("free_bytes") val freeBytes: Long = 0,
+        @SerialName("total_bytes") val totalBytes: Long = 0,
+        val kind: String = "",
+        @SerialName("file_system") val fileSystem: String = "",
+    )
+
     @Serializable @SerialName("stats")
     data class Stats(
         override val v: Int = WIRE_VERSION,
@@ -189,6 +199,12 @@ sealed interface Event {
         @SerialName("uptime_secs") val uptimeSecs: Long = 0,
         @SerialName("session_rx_bytes") val sessionRxBytes: Long = 0,
         @SerialName("session_tx_bytes") val sessionTxBytes: Long = 0,
+        @SerialName("cpu_cores") val cpuCores: Int = 0,
+        @SerialName("cpu_brand") val cpuBrand: String = "",
+        @SerialName("swap_used_bytes") val swapUsedBytes: Long = 0,
+        @SerialName("swap_total_bytes") val swapTotalBytes: Long = 0,
+        @SerialName("gpu_engine") val gpuEngine: String = "",
+        val disks: List<DiskInfo> = emptyList(),
     ) : Event
 
     @Serializable @SerialName("now_playing")

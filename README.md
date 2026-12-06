@@ -4,6 +4,28 @@ A fast, secure wireless & USB macro deck and PC remote control for Windows and A
 
 Dekta pairs an Android device with a lightweight Windows tray host over certificate-pinned TLS WebSockets, giving you customizable tile decks, per-app and master volume faders, media controls with live album art, system telemetry, and foreground-aware profiles.
 
+## Screenshots
+
+![Deck page with live system tiles](docs/screenshots/deck.png)
+
+*Live system tiles: CPU, RAM, disk, network and GPU meters update in real time.*
+
+![Editing deck pages and tiles](docs/screenshots/edit-deck.png)
+
+*Editing a deck page: rearrange tiles, add pages and tiles, and finish editing in place.*
+
+![CPU meter detail view](docs/screenshots/cpu-meter.png)
+
+*Tile detail views expand into live meters with peak, average and clock readings.*
+
+![Managing deck profiles](docs/screenshots/profiles.png)
+
+*Profiles keep separate decks per setup, with per-page editing from one place.*
+
+![The Windows host app](docs/screenshots/desktop.png)
+
+*The Windows host: pair phones over LAN or USB, manage paired devices, and tune host settings.*
+
 ## Features
 
 - **Customizable Tile Decks & Profiles** — Create up to 32 profiles with custom tiles, toggles, sliders, and multi-step action sequences. Automatically tracks the foreground Windows app.
@@ -53,3 +75,7 @@ Pop-Location
 2. Click **+** to pair over LAN or **USB** to pair over an ADB-connected USB cable.
 3. Open **Dekta** on Android and scan the QR code displayed on the host.
 4. Approve the incoming device name on the Windows host to complete pairing.
+
+![PC pairing settings on Android](docs/screenshots/pairing.png)
+
+*The PC tab on Android: pairing status, scan QR and forget PC.*

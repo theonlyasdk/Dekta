@@ -347,6 +347,7 @@ private fun MeterDetail(tile: Tile, palette: TilePalette, connection: Connection
                     StatChip("Session RX", bytesText(stats.sessionRxBytes), Modifier.weight(1f))
                     StatChip("Session TX", bytesText(stats.sessionTxBytes), Modifier.weight(1f))
                 }
+                StatChip("Session total", bytesText(stats.sessionRxBytes + stats.sessionTxBytes), Modifier.fillMaxWidth())
             }
             DetailCard {
                 Text(
@@ -381,21 +382,36 @@ private fun MeterDetail(tile: Tile, palette: TilePalette, connection: Connection
                     fontWeight = FontWeight.SemiBold,
                 )
                 Text(
-                    text = duration(stats.uptimeSecs),
+                    text = detailedDuration(stats.uptimeSecs),
                     style = MaterialTheme.typography.displayMedium.copy(fontFeatureSettings = "tnum"),
                     fontWeight = FontWeight.SemiBold,
                     color = MaterialTheme.colorScheme.onSurface,
                 )
                 Text(
-                    text = "Elapsed time since your connected PC booted",
+                    text = if (stats.uptimeSecs > 0) {
+                        "Booted around ${bootTimeText(stats.uptimeSecs, includeDate = true)}"
+                    } else {
+                        "Elapsed time since your connected PC booted"
+                    },
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+                if (stats.cpu != null || stats.ram != null || stats.diskTotalBytes > 0) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        StatChip("CPU", percentText(stats.cpu), Modifier.weight(1f))
+                        StatChip("RAM", percentText(stats.ram), Modifier.weight(1f))
+                        if (stats.diskTotalBytes > 0) {
+                            val diskUsed = (stats.diskTotalBytes - stats.diskFreeBytes).coerceAtLeast(0L)
+                            StatChip("Storage", storagePairText(diskUsed, stats.diskTotalBytes), Modifier.weight(1f))
+                        }
+                    }
+                }
             }
         }
-        else -> {
-            val value = meterValue(tile.widget, stats)
-            val detail = detailFor(tile.widget, stats)
+        Widget.Disk -> {
+            val disk = resolveDisk(tile, stats)
+            val peak = history.maxOrNull()
+            val avg = if (history.isNotEmpty()) history.average().toFloat() else null
             DetailCard {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -404,7 +420,149 @@ private fun MeterDetail(tile: Tile, palette: TilePalette, connection: Connection
                 ) {
                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Text(
-                            text = "${tile.widget.label} ${if (tile.widget == Widget.Disk) "free" else "usage"}",
+                            text = "Disk usage · ${disk.fullLabel}",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = palette.accent,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        Text(
+                            text = percentText(disk.usedFraction),
+                            style = MaterialTheme.typography.displayMedium.copy(fontFeatureSettings = "tnum"),
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                        disk.subtitle?.let { sub ->
+                            Text(
+                                text = sub,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                    if (disk.totalBytes > 0) {
+                        StatChip("Used / Total", storagePairText(disk.usedBytes, disk.totalBytes))
+                    }
+                }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    StatChip("Used", if (disk.totalBytes > 0) storageText(disk.usedBytes) else "—", Modifier.weight(1f))
+                    StatChip("Free", if (disk.totalBytes > 0) storageText(disk.freeBytes) else "—", Modifier.weight(1f))
+                    StatChip("Total", if (disk.totalBytes > 0) storageText(disk.totalBytes) else "—", Modifier.weight(1f))
+                    if (peak != null) {
+                        StatChip("Peak", percentText(peak), Modifier.weight(1f))
+                    } else if (avg != null) {
+                        StatChip("Average", percentText(avg), Modifier.weight(1f))
+                    }
+                }
+            }
+            if (stats.disks.isNotEmpty()) {
+                DetailCard {
+                    Text(
+                        text = "Drives on this PC",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = palette.accent,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        stats.disks.forEach { drive ->
+                            val used = (drive.totalBytes - drive.freeBytes).coerceAtLeast(0L)
+                            val fraction = if (drive.totalBytes > 0) {
+                                (used.toDouble() / drive.totalBytes).toFloat().coerceIn(0f, 1f)
+                            } else 0f
+                            val meta = listOf(drive.name, drive.kind, drive.fileSystem)
+                                .filter { it.isNotBlank() }
+                                .joinToString(" · ")
+                            Surface(
+                                shape = RoundedCornerShape(18.dp),
+                                color = MaterialTheme.colorScheme.surfaceContainer,
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(14.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Column(Modifier.weight(1f)) {
+                                            Text(
+                                                text = if (drive.name.isNotBlank()) "${drive.mount} (${drive.name})" else drive.mount,
+                                                style = MaterialTheme.typography.titleSmall,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = MaterialTheme.colorScheme.onSurface,
+                                            )
+                                            if (meta.isNotBlank()) {
+                                                Text(
+                                                    text = meta,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                )
+                                            }
+                                        }
+                                        Text(
+                                            text = "${percentText(fraction)} used · ${storagePairText(used, drive.totalBytes)}",
+                                            style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = palette.accent,
+                                        )
+                                    }
+                                    LinearProgressIndicator(
+                                        progress = { fraction },
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(7.dp)
+                                            .clip(CircleShape),
+                                        color = palette.accent,
+                                        trackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                                    )
+                                    Text(
+                                        text = "${storageText(drive.freeBytes)} free of ${storageText(drive.totalBytes)}",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            DetailCard {
+                Text(
+                    text = "Live history",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = palette.accent,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                if (history.size >= 2) {
+                    Sparkline(
+                        values = history,
+                        color = palette.accent,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(140.dp),
+                    )
+                } else {
+                    Text(
+                        text = "Collecting samples from your PC…",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        }
+        else -> {
+            val value = meterValue(tile.widget, stats)
+            val detail = detailFor(tile.widget, stats, history)
+            DetailCard {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.Bottom,
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(
+                            text = "${tile.widget.label} usage",
                             style = MaterialTheme.typography.labelLarge,
                             color = palette.accent,
                             fontWeight = FontWeight.SemiBold,
@@ -415,6 +573,13 @@ private fun MeterDetail(tile: Tile, palette: TilePalette, connection: Connection
                             fontWeight = FontWeight.SemiBold,
                             color = MaterialTheme.colorScheme.onSurface,
                         )
+                        if (tile.widget == Widget.CPU && stats.cpuBrand.isNotBlank()) {
+                            Text(
+                                text = stats.cpuBrand,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
                     }
                     if (detail != null) {
                         StatChip("Current", detail)
@@ -427,10 +592,14 @@ private fun MeterDetail(tile: Tile, palette: TilePalette, connection: Connection
                     StatChip("Average", percentText(avg), Modifier.weight(1f))
                     if (tile.widget == Widget.RAM && stats.ramTotalBytes > 0) {
                         StatChip("Free", bytesText((stats.ramTotalBytes - stats.ramUsedBytes).coerceAtLeast(0)), Modifier.weight(1f))
-                    } else if (tile.widget == Widget.Disk && stats.diskTotalBytes > 0) {
-                        StatChip("Total", bytesText(stats.diskTotalBytes), Modifier.weight(1f))
-                    } else if (tile.widget == Widget.CPU && stats.cpuMhz > 0) {
-                        StatChip("Clock", "${stats.cpuMhz} MHz", Modifier.weight(1f))
+                        if (stats.swapTotalBytes > 0) {
+                            StatChip("Swap", storagePairText(stats.swapUsedBytes, stats.swapTotalBytes), Modifier.weight(1f))
+                        }
+                    } else if (tile.widget == Widget.CPU) {
+                        if (stats.cpuMhz > 0) StatChip("Clock", "${stats.cpuMhz} MHz", Modifier.weight(1f))
+                        if (stats.cpuCores > 0) StatChip("Threads", stats.cpuCores.toString(), Modifier.weight(1f))
+                    } else if (tile.widget == Widget.GPU && stats.gpuEngine.isNotBlank()) {
+                        StatChip("Active engine", stats.gpuEngine, Modifier.weight(1f))
                     }
                 }
             }

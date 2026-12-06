@@ -93,25 +93,7 @@ import kotlinx.coroutines.launch
 import kotlin.math.absoluteValue
 import kotlin.math.roundToInt
 
-private data class EditTile(val pageId: String, val initial: Tile?)
-
-private data class GridMetrics(
-    val pageId: String,
-    val rootOrigin: Offset,
-    val columnStep: Float,
-    val rowStep: Float,
-    val layout: List<GridItem>,
-)
-
-private data class ActiveDrag(
-    val tile: Tile,
-    val originPageId: String,
-    val startOverlayTopLeft: Offset,
-    val movement: Offset,
-    val pointerRoot: Offset,
-    val width: Dp,
-    val height: Dp,
-)
+private data class EditTile(val pageId: String, val initial: Tile?, val isNew: Boolean = initial == null)
 
 @Composable
 fun DeckHome(
@@ -154,6 +136,7 @@ fun DeckHome(
     var fullscreen by rememberSaveable { mutableStateOf(false) }
     var handledPairingRequest by rememberSaveable { mutableIntStateOf(0) }
     var selectedTileId by rememberSaveable { mutableStateOf<String?>(null) }
+    var tilePresetsPageId by remember { mutableStateOf<String?>(null) }
     var tileEditor by remember { mutableStateOf<EditTile?>(null) }
     var pageEditor by remember { mutableStateOf<Page?>(null) }
     var pendingPower by remember { mutableStateOf<Triple<Tile, Action, Boolean?>?>(null) }
@@ -184,6 +167,17 @@ fun DeckHome(
     // Memoised: pagesAt() rebuilt the whole page/tile tree on every recomposition,
     // including each frame while paging or scrolling.
     val pages = remember(profile, folders) { pagesAt(profile, folders) }
+    val pageNames = remember(profile.pages) {
+        buildMap {
+            fun walk(level: List<Page>) {
+                for (p in level) {
+                    put(p.id, p.name)
+                    for (t in p.tiles) if (t.kind == TileKind.Folder) walk(t.children)
+                }
+            }
+            walk(profile.pages)
+        }
+    }
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     val snackbarHostState = remember { SnackbarHostState() }
@@ -419,6 +413,7 @@ fun DeckHome(
                                 tileCornerRadiusDp = local.preferences.tileCornerRadiusDp,
                                 tileGapDp = local.preferences.tileGapDp,
                                 showLabels = local.preferences.showLabels,
+                                pageNames = pageNames,
                                 connection = connection,
                                 toggles = local.toggles,
                                 feedback = feedback,
@@ -447,7 +442,7 @@ fun DeckHome(
                                 onAdd = {
                                     if (item.tiles.isNotEmpty()) heldProfile = profile.id
                                     selectedTileId = null
-                                    tileEditor = EditTile(item.id, null)
+                                    tilePresetsPageId = item.id
                                 },
                                 onClick = { tile ->
                                     if (editing) {
@@ -1029,17 +1024,66 @@ fun DeckHome(
                 )
             },
         ) {
-            Surface(
-                shape = MaterialTheme.shapes.medium,
-                color = containerColor,
-                contentColor = contentColor,
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Text(
-                    text = status,
-                    style = MaterialTheme.typography.bodyMedium,
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
-                )
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Surface(
+                    shape = MaterialTheme.shapes.medium,
+                    color = containerColor,
+                    contentColor = contentColor,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(
+                        text = status,
+                        style = MaterialTheme.typography.bodyMedium,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+                    )
+                }
+                if (local.hosts.isNotEmpty()) {
+                    Text(
+                        text = "Saved PCs",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        local.hosts.forEach { host ->
+                            val active = host.pairing.hostId == local.pairing?.hostId
+                            val subtitle = if (host.pairing.usbOnly) "USB" else host.pairing.addresses.firstOrNull() ?: "LAN"
+                            Surface(
+                                onClick = { if (!active) model.selectHost(host.pairing.hostId) },
+                                shape = MaterialTheme.shapes.medium,
+                                color = if (active) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh,
+                                contentColor = if (active) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    Icon(Icons.Rounded.Computer, null, modifier = Modifier.size(18.dp))
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = host.displayName(),
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        Text(
+                                            text = subtitle,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = if (active) MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.78f) else MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                    if (active) {
+                                        Icon(Icons.Rounded.Check, "Active", modifier = Modifier.size(18.dp))
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
     }
@@ -1081,6 +1125,43 @@ fun DeckHome(
         }
 
         AnimatedVisibility(
+            visible = tilePresetsPageId != null,
+            modifier = Modifier.zIndex(20f),
+            enter = if (motion) slideInVertically(spring(dampingRatio = 0.84f, stiffness = 420f)) { it } else EnterTransition.None,
+            exit = if (motion) slideOutVertically(tween(200)) { it } else ExitTransition.None,
+        ) {
+            val pageId = tilePresetsPageId
+            if (pageId != null) {
+                val presetPaths = remember(profile.pages, pageId) {
+                    pagePaths(profile.pages).filterNot { it.id == pageId }
+                }
+                TilePresetScreen(
+                    paths = presetPaths,
+                    depth = folders.size,
+                    dismiss = { tilePresetsPageId = null },
+                    onSelectPreset = { preset ->
+                        tilePresetsPageId = null
+                        if (preset.needsConfig) {
+                            tileEditor = EditTile(pageId, preset.tile.duplicate(), isNew = true)
+                        } else {
+                            model.tiles(profile.id, folders, pageId) { tiles ->
+                                (tiles + preset.tile.duplicate()).take(96)
+                            }
+                        }
+                    },
+                    onCustomizePreset = { preset ->
+                        tilePresetsPageId = null
+                        tileEditor = EditTile(pageId, preset.tile.duplicate(), isNew = true)
+                    },
+                    onCustomTile = {
+                        tilePresetsPageId = null
+                        tileEditor = EditTile(pageId, null, isNew = true)
+                    },
+                )
+            }
+        }
+
+        AnimatedVisibility(
             visible = tileEditor != null,
             modifier = Modifier.zIndex(20f),
             enter = if (motion) slideInVertically(spring(dampingRatio = 0.84f, stiffness = 420f)) { it } else EnterTransition.None,
@@ -1090,15 +1171,19 @@ fun DeckHome(
             if (request != null) {
                 BackHandler(enabled = true) { tileEditor = null }
                 val editorAudio by connection.audio.collectAsStateWithLifecycle()
+                val editorStats by connection.stats.collectAsStateWithLifecycle()
                 val shown = request.initial
+                val existing = shown?.takeUnless { request.isNew }
                 val editorPaths = remember(profile.pages, request.pageId) {
                     pagePaths(profile.pages).filterNot { it.id == request.pageId }
                 }
                 TileEditorScreen(
                     initial = shown,
+                    isNew = request.isNew,
                     paths = editorPaths,
                     depth = folders.size,
                     audio = editorAudio,
+                    disks = editorStats.disks,
                     cornerRadiusDp = local.preferences.tileCornerRadiusDp,
                     dismiss = { tileEditor = null },
                     save = { tile ->
@@ -1109,18 +1194,18 @@ fun DeckHome(
                             return@TileEditorScreen
                         }
                         model.tiles(profile.id, folders, request.pageId) { tiles ->
-                            if (shown == null) (tiles + tile).take(96) else tiles.map { if (it.id == shown.id) tile else it }
+                            if (request.isNew) (tiles + tile).take(96) else tiles.map { if (it.id == shown?.id) tile else it }
                         }
                         tileEditor = null
                     },
-                    delete = shown?.let { tile ->
+                    delete = existing?.let { tile ->
                         {
                             model.tiles(profile.id, folders, request.pageId) { it.filterNot { other -> other.id == tile.id } }
                             if (selectedTileId == tile.id) selectedTileId = null
                             tileEditor = null
                         }
                     },
-                    duplicate = shown?.let { tile ->
+                    duplicate = existing?.let { tile ->
                         {
                             model.tiles(profile.id, folders, request.pageId) { tiles ->
                                 if (tiles.size >= 96) tiles else tiles.toMutableList().apply { add(indexOfFirst { it.id == tile.id } + 1, tile.duplicate()) }
@@ -1128,7 +1213,7 @@ fun DeckHome(
                             tileEditor = null
                         }
                     },
-                    openFolder = shown?.takeIf { it.kind == TileKind.Folder }?.let { tile ->
+                    openFolder = existing?.takeIf { it.kind == TileKind.Folder }?.let { tile ->
                         {
                             enterFolder(tile)
                             tileEditor = null
@@ -1252,869 +1337,3 @@ fun DeckHome(
 private fun Action.containsPower(): Boolean =
     this is Action.Power || (this is Action.Sequence && steps.any { it is Action.Power })
 
-private data class LinkPresentation(
-    val dot: Color,
-    val container: Color,
-    val content: Color,
-    val label: String,
-)
-
-@Composable
-private fun LeftEdgeRail(
-    cutoutLeft: Dp,
-    fullscreen: Boolean,
-    onToggleFullscreen: () -> Unit,
-    pages: List<Page>,
-    currentPage: Int,
-    onSelectPage: (Int) -> Unit,
-    link: Link,
-    connection: Connection,
-    onOpenPairing: () -> Unit,
-    motion: Boolean,
-) {
-    val railWidth = (cutoutLeft + 14.dp).coerceAtLeast(36.dp)
-    Box(
-        modifier = Modifier
-            .width(railWidth)
-            .fillMaxHeight()
-            .padding(vertical = 12.dp),
-    ) {
-        // Top-left compact Fullscreen exit button behind the notch margin when in fullscreen
-        AnimatedVisibility(
-            visible = fullscreen,
-            enter = if (motion) scaleIn(LiquidFastSpring) + fadeIn(tween(150)) else fadeIn(tween(0)),
-            exit = if (motion) scaleOut(tween(120)) + fadeOut(tween(120)) else fadeOut(tween(0)),
-            modifier = Modifier
-                .align(Alignment.TopStart)
-                .padding(start = 8.dp),
-        ) {
-            val (interaction, scale) = rememberLiquidPress()
-            Surface(
-                onClick = onToggleFullscreen,
-                interactionSource = interaction,
-                shape = CircleShape,
-                color = MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.88f),
-                contentColor = MaterialTheme.colorScheme.onSurface,
-                shadowElevation = 3.dp,
-                modifier = Modifier
-                    .size(34.dp)
-                    .graphicsLayer {
-                        scaleX = scale.value
-                        scaleY = scale.value
-                    }
-                    .semantics { contentDescription = "Exit full screen" },
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(Icons.Rounded.FullscreenExit, "Exit full screen", Modifier.size(18.dp))
-                }
-            }
-        }
-
-        // Center-right of rail (clears camera hole): vertical page dots indicator
-        if (pages.size > 1) {
-            val (pillInteraction, pillScale) = rememberLiquidPress()
-            Surface(
-                onClick = { onSelectPage((currentPage + 1) % pages.size) },
-                interactionSource = pillInteraction,
-                shape = CircleShape,
-                color = MaterialTheme.colorScheme.surfaceContainer,
-                modifier = Modifier
-                    .align(Alignment.CenterEnd)
-                    .padding(end = 2.dp)
-                    .graphicsLayer {
-                        scaleX = pillScale.value
-                        scaleY = pillScale.value
-                    }
-                    .semantics { contentDescription = "Next page" },
-            ) {
-                Column(
-                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 10.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                ) {
-                    pages.forEachIndexed { index, item ->
-                        val selected = index == currentPage
-                        val dotHeight by animateDpAsState(
-                            targetValue = if (selected) 22.dp else 7.dp,
-                            animationSpec = if (motion) spring(dampingRatio = 0.60f, stiffness = 460f) else tween(0),
-                            label = "Vertical page dot height",
-                        )
-                        val color by animateColorAsState(
-                            targetValue = if (selected) MaterialTheme.colorScheme.primary
-                            else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f),
-                            animationSpec = tween(180),
-                            label = "Vertical page dot color",
-                        )
-                        Box(
-                            modifier = Modifier
-                                .width(7.dp)
-                                .height(dotHeight)
-                                .clip(CircleShape)
-                                .background(color)
-                                .semantics { contentDescription = item.name },
-                        )
-                    }
-                }
-            }
-        }
-
-        // Bottom-left compact status badge behind notch margin when in fullscreen
-        AnimatedVisibility(
-            visible = fullscreen,
-            enter = if (motion) scaleIn(LiquidFastSpring) + fadeIn(tween(150)) else fadeIn(tween(0)),
-            exit = if (motion) scaleOut(tween(120)) + fadeOut(tween(120)) else fadeOut(tween(0)),
-            modifier = Modifier
-                .align(Alignment.BottomStart)
-                .padding(start = 8.dp),
-        ) {
-            LinkStatusBadge(link = link, connection = connection, click = onOpenPairing)
-        }
-    }
-}
-
-@Composable
-private fun LinkStatusBadge(link: Link, connection: Connection, click: () -> Unit) {
-    val audio by connection.audio.collectAsStateWithLifecycle()
-    val lime = Tint.Lime.palette()
-    val amber = Tint.Amber.palette()
-    val violet = Tint.Violet.palette()
-    val red = Tint.Red.palette()
-    val presentation = when (link.status) {
-        LinkStatus.Offline -> LinkPresentation(
-            red.accent,
-            MaterialTheme.colorScheme.surfaceContainer,
-            MaterialTheme.colorScheme.onSurfaceVariant,
-            "Offline",
-        )
-        LinkStatus.Connecting -> LinkPresentation(violet.accent, violet.container, violet.onContainer, "Linking")
-        LinkStatus.Waiting -> LinkPresentation(amber.accent, amber.container, amber.onContainer, "Approve")
-        LinkStatus.Online -> if (audio.paused) {
-            LinkPresentation(amber.accent, amber.container, amber.onContainer, "Paused")
-        } else {
-            LinkPresentation(lime.accent, lime.container, lime.onContainer, "Online")
-        }
-    }
-    val dot by animateColorAsState(presentation.dot, tween(200), label = "Fullscreen status dot")
-    val bg by animateColorAsState(presentation.container, tween(200), label = "Fullscreen status bg")
-    val (interaction, pressScale) = rememberLiquidPress()
-    Surface(
-        onClick = click,
-        interactionSource = interaction,
-        shape = CircleShape,
-        color = bg.copy(alpha = 0.88f),
-        shadowElevation = 3.dp,
-        modifier = Modifier
-            .size(34.dp)
-            .graphicsLayer {
-                scaleX = pressScale.value
-                scaleY = pressScale.value
-            }
-            .semantics { contentDescription = presentation.label },
-    ) {
-        Box(contentAlignment = Alignment.Center) {
-            Box(
-                Modifier
-                    .size(10.dp)
-                    .clip(CircleShape)
-                    .background(dot),
-            )
-        }
-    }
-}
-
-@Composable
-private fun LinkPill(link: Link, connection: Connection, modifier: Modifier = Modifier, click: () -> Unit) {
-    val audio by connection.audio.collectAsStateWithLifecycle()
-    val lime = Tint.Lime.palette()
-    val amber = Tint.Amber.palette()
-    val violet = Tint.Violet.palette()
-    val red = Tint.Red.palette()
-    val presentation = when (link.status) {
-        LinkStatus.Offline -> LinkPresentation(
-            red.accent,
-            MaterialTheme.colorScheme.surfaceContainerHigh,
-            MaterialTheme.colorScheme.onSurfaceVariant,
-            "Offline",
-        )
-        LinkStatus.Connecting -> LinkPresentation(violet.accent, violet.container, violet.onContainer, "Linking")
-        LinkStatus.Waiting -> LinkPresentation(amber.accent, amber.container, amber.onContainer, "Approve")
-        LinkStatus.Online -> if (audio.paused) {
-            LinkPresentation(amber.accent, amber.container, amber.onContainer, "Paused")
-        } else {
-            LinkPresentation(lime.accent, lime.container, lime.onContainer, "Online")
-        }
-    }
-    val dot by animateColorAsState(presentation.dot, tween(200), label = "Connection dot")
-    val bg by animateColorAsState(presentation.container, tween(200), label = "Connection bg")
-    val waiting = link.status == LinkStatus.Connecting || link.status == LinkStatus.Waiting
-    val motion = rememberMotionEnabled()
-    val pulse = if (waiting && motion) {
-        rememberInfiniteTransition(label = "Connecting").animateFloat(
-            initialValue = 0.35f,
-            targetValue = 1f,
-            animationSpec = infiniteRepeatable(tween(650), RepeatMode.Reverse),
-            label = "Connection pulse",
-        )
-    } else remember { mutableFloatStateOf(1f) }
-    val (interaction, pressScale) = rememberLiquidPress()
-
-    Surface(
-        onClick = click,
-        interactionSource = interaction,
-        shape = CircleShape,
-        color = bg,
-        contentColor = presentation.content,
-        modifier = modifier
-            .height(36.dp)
-            .graphicsLayer {
-                scaleX = pressScale.value
-                scaleY = pressScale.value
-            },
-    ) {
-        Row(
-            modifier = Modifier
-                .padding(horizontal = 12.dp)
-                .semantics { contentDescription = presentation.label },
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Box(
-                Modifier
-                    .size(8.dp)
-                    .graphicsLayer { alpha = pulse.value }
-                    .clip(CircleShape)
-                    .background(dot),
-            )
-            Text(
-                text = presentation.label,
-                style = MaterialTheme.typography.labelMedium,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 1,
-            )
-        }
-    }
-}
-
-private data class GridItem(val tile: Tile, val x: Int, val y: Int, val w: Int, val h: Int)
-
-private fun positionTiles(tiles: List<Tile>, columns: Int): List<GridItem> {
-    val used = HashSet<Int>()
-    var cursor = 0
-    return tiles.map { tile ->
-        val width = tile.cols.coerceIn(1, columns)
-        val height = tile.rows.coerceIn(1, 3)
-        while (cursor % columns + width > columns ||
-            (0 until height).any { row -> (0 until width).any { col -> cursor + row * columns + col in used } }) cursor++
-        val item = GridItem(tile, cursor % columns, cursor / columns, width, height)
-        repeat(height) { row -> repeat(width) { col -> used.add(cursor + row * columns + col) } }
-        cursor += width
-        item
-    }
-}
-
-@Composable
-private fun DeckGrid(
-    modifier: Modifier,
-    page: Page,
-    folders: Boolean,
-    editing: Boolean,
-    fullscreen: Boolean,
-    lockLayout: Boolean,
-    longPressToEdit: Boolean,
-    selectedTileId: String?,
-    activeDragTileId: String?,
-    gridDensity: GridDensity,
-    tileCornerRadiusDp: Int,
-    tileGapDp: Int,
-    showLabels: Boolean,
-    connection: Connection,
-    toggles: Map<String, Boolean>,
-    feedback: () -> Unit,
-    overlayOriginProvider: () -> Offset,
-    activePageIdProvider: () -> String,
-    metricsForPage: (String) -> GridMetrics?,
-    onReportMetrics: (GridMetrics) -> Unit,
-    currentDragProvider: () -> ActiveDrag?,
-    onSelectTile: (String?) -> Unit,
-    onEnterEditAndStartDrag: (ActiveDrag) -> Unit,
-    onUpdateDrag: (Offset, Offset) -> Unit,
-    onFinishDrag: (String?, String, Offset?) -> Unit,
-    dropOriginForTile: (String) -> Offset?,
-    onConsumeDropOrigin: (String) -> Unit,
-    onBack: () -> Unit,
-    onAdd: () -> Unit,
-    onClick: (Tile) -> Unit,
-    onInspectTile: (Tile) -> Unit,
-    onReorder: (String, String) -> Unit,
-    onCrossPageDrop: (String, String, String, String?) -> Unit,
-    onResize: (String, Int, Int) -> Unit,
-) {
-    BoxWithConstraints(modifier.fillMaxSize()) {
-        val screenPad = (minOf(maxWidth, maxHeight) * 0.022f).coerceIn(6.dp, 14.dp)
-        val startPad = 4.dp
-        val endPad = screenPad
-        val gridWidth = (maxWidth - startPad - endPad).coerceAtLeast(160.dp)
-        val columns = (gridWidth.value / gridDensity.targetDp).toInt().coerceIn(2, 8)
-        val gap = tileGapDp.coerceIn(4, 24).dp
-        val cellWidth = (gridWidth - gap * (columns - 1)) / columns
-        val emptyTiles = page.tiles.isEmpty()
-        val itemList = remember(page.tiles, folders, editing) {
-            buildList {
-                if (folders) add(Tile(BACK_TILE, "Back", icon = TileIcon(Glyph.Back), tint = Tint.Violet))
-                addAll(page.tiles)
-                if ((editing || emptyTiles) && page.tiles.size < 96) add(Tile(ADD_TILE, "Add tile", icon = TileIcon(Glyph.Plus)))
-            }
-        }
-        val layout = remember(itemList, columns) { positionTiles(itemList, columns) }
-        val rows = layout.maxOfOrNull { it.y + it.h } ?: 1
-        val headerClearance = 56.dp + screenPad
-        val motion = rememberMotionEnabled()
-        val topReserve by animateDpAsState(
-            targetValue = if (fullscreen) screenPad else headerClearance,
-            animationSpec = if (motion) spring(dampingRatio = 0.84f, stiffness = 460f) else snap(),
-            label = "Grid top clearance",
-        )
-        // Compute tile height proportional to viewport height (below floating top pills) with no wasted bottom space
-        val cellHeight = ((maxHeight - topReserve - screenPad - gap) / 2f).coerceIn(72.dp, 260.dp)
-        val contentHeight = cellHeight * rows + gap * (rows - 1)
-        val vertical = rememberScrollState()
-        val density = LocalDensity.current
-        var gridCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
-        val latestLayout by rememberUpdatedState(layout)
-        val latestEditing by rememberUpdatedState(editing)
-        val latestLockLayout by rememberUpdatedState(lockLayout)
-        val latestLongPressToEdit by rememberUpdatedState(longPressToEdit)
-        val latestSelectedTileId by rememberUpdatedState(selectedTileId)
-        val latestReorder by rememberUpdatedState(onReorder)
-        val latestCrossPageDrop by rememberUpdatedState(onCrossPageDrop)
-        val latestResize by rememberUpdatedState(onResize)
-        val latestFeedback by rememberUpdatedState(feedback)
-        val latestSelectTile by rememberUpdatedState(onSelectTile)
-        val latestInspectTile by rememberUpdatedState(onInspectTile)
-        val rowStep = with(density) { (cellHeight + gap).toPx() }
-        val columnStep = with(density) { (cellWidth + gap).toPx() }
-        val emptyHome = emptyTiles && !folders
-
-        LaunchedEffect(layout, columnStep, rowStep, page.id) {
-            gridCoords?.let {
-                onReportMetrics(
-                    GridMetrics(
-                        pageId = page.id,
-                        rootOrigin = it.localToRoot(Offset.Zero),
-                        columnStep = columnStep,
-                        rowStep = rowStep,
-                        layout = layout,
-                    ),
-                )
-            }
-        }
-
-        // Only make the grid scrollable when its content is taller than the viewport,
-        // so a vertical flick reaches the page pager instead of the grid.
-        val scrollable = contentHeight + topReserve + screenPad > maxHeight
-        Box(
-            Modifier
-                .fillMaxSize()
-                .then(if (scrollable) Modifier.verticalScroll(vertical) else Modifier)
-                .padding(
-                    start = startPad,
-                    end = endPad,
-                    top = if (emptyHome) (if (fullscreen) screenPad else 48.dp) else topReserve,
-                    bottom = screenPad,
-                )
-                .pointerInput(editing, selectedTileId) {
-                    if (editing && selectedTileId != null) {
-                        detectTapGestures { latestSelectTile(null) }
-                    }
-                },
-            contentAlignment = if (emptyHome) Alignment.Center else Alignment.TopStart,
-        ) {
-            Box(
-                Modifier
-                    .width(if (emptyHome) cellWidth else gridWidth)
-                    .height(if (emptyHome) cellHeight else contentHeight)
-                    .onGloballyPositioned { coords ->
-                        gridCoords = coords
-                        onReportMetrics(
-                            GridMetrics(
-                                pageId = page.id,
-                                rootOrigin = coords.localToRoot(Offset.Zero),
-                                columnStep = columnStep,
-                                rowStep = rowStep,
-                                layout = layout,
-                            ),
-                        )
-                    },
-            ) {
-                layout.forEach { entry ->
-                    val tile = entry.tile
-                    key(tile.id) {
-                        val isRealTile = tile.id != ADD_TILE && tile.id != BACK_TILE
-                        val origin = Offset(entry.x * columnStep, entry.y * rowStep)
-                        val travel = remember { Animatable(origin, Offset.VectorConverter) }
-                        val reorderSpec = if (motion) {
-                            spring<Offset>(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = 520f)
-                        } else {
-                            snap()
-                        }
-                        val isHeldByDrag = activeDragTileId == tile.id
-                        LaunchedEffect(origin, isHeldByDrag, motion) {
-                            if (!isHeldByDrag) {
-                                val dropOffset = dropOriginForTile(tile.id)
-                                if (dropOffset != null) {
-                                    onConsumeDropOrigin(tile.id)
-                                    travel.snapTo(dropOffset)
-                                }
-                                if (travel.value != origin) {
-                                    travel.animateTo(origin, reorderSpec)
-                                }
-                            }
-                        }
-                        val tileWidthDp = span(cellWidth, gap, entry.w)
-                        val tileHeightDp = span(cellHeight, gap, entry.h) - 2.dp
-                        var tileCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
-                        val position = Modifier
-                            .graphicsLayer {
-                                translationX = travel.value.x
-                                translationY = travel.value.y
-                            }
-                            .size(tileWidthDp, tileHeightDp)
-                            .alpha(if (isHeldByDrag) 0f else 1f)
-
-                        val gesture = if (isRealTile) {
-                            Modifier
-                                .onGloballyPositioned { tileCoords = it }
-                                .pointerInput(tile.id, page.id, tileWidthDp, tileHeightDp) {
-                                    awaitEachGesture {
-                                        val down = awaitFirstDown(requireUnconsumed = false)
-                                        val startedInEdit = latestEditing
-                                        if (latestLockLayout) return@awaitEachGesture
-
-                                        val startRoot = tileCoords?.localToRoot(down.position) ?: return@awaitEachGesture
-                                        var dragMoved = false
-
-                                        if (!startedInEdit) {
-                                            val cancelledEarly = withTimeoutOrNull(viewConfiguration.longPressTimeoutMillis) {
-                                                var ev: PointerInputChange
-                                                do {
-                                                    ev = awaitPointerEvent().changes.firstOrNull { it.id == down.id } ?: return@withTimeoutOrNull true
-                                                    if (!ev.pressed) return@withTimeoutOrNull true
-                                                    if ((ev.position - down.position).getDistance() >= viewConfiguration.touchSlop) {
-                                                        return@withTimeoutOrNull true
-                                                    }
-                                                } while (ev.pressed)
-                                                true
-                                            }
-                                            if (cancelledEarly != null) return@awaitEachGesture
-                                            if (!latestLongPressToEdit) {
-                                                latestFeedback()
-                                                latestInspectTile(tile)
-                                                return@awaitEachGesture
-                                            }
-                                        } else {
-                                            var lifted = false
-                                            withTimeoutOrNull(viewConfiguration.longPressTimeoutMillis) {
-                                                var ev: PointerInputChange
-                                                do {
-                                                    ev = awaitPointerEvent().changes.firstOrNull { it.id == down.id } ?: run {
-                                                        lifted = true
-                                                        return@withTimeoutOrNull
-                                                    }
-                                                    if (!ev.pressed) {
-                                                        lifted = true
-                                                        return@withTimeoutOrNull
-                                                    }
-                                                    if ((ev.position - down.position).getDistance() >= viewConfiguration.touchSlop) {
-                                                        dragMoved = true
-                                                        return@withTimeoutOrNull
-                                                    }
-                                                } while (ev.pressed)
-                                            }
-                                            if (lifted) {
-                                                // A tap in edit mode opens the tile dialog; holding drags instead.
-                                                onClick(tile)
-                                                return@awaitEachGesture
-                                            }
-                                        }
-
-                                        val tileRootTopLeft = tileCoords?.localToRoot(Offset.Zero) ?: Offset.Zero
-                                        val startOverlayTopLeft = tileRootTopLeft - overlayOriginProvider()
-                                        val initialPtrRoot = tileCoords?.localToRoot(
-                                            currentEvent.changes.firstOrNull { it.id == down.id }?.position ?: down.position,
-                                        ) ?: startRoot
-                                        val initialDisplacement = initialPtrRoot - startRoot
-                                        if (initialDisplacement.getDistance() >= viewConfiguration.touchSlop) {
-                                            dragMoved = true
-                                        }
-
-                                        onEnterEditAndStartDrag(
-                                            ActiveDrag(
-                                                tile = tile,
-                                                originPageId = page.id,
-                                                startOverlayTopLeft = startOverlayTopLeft,
-                                                movement = initialDisplacement,
-                                                pointerRoot = initialPtrRoot,
-                                                width = tileWidthDp,
-                                                height = tileHeightDp,
-                                            ),
-                                        )
-                                        latestFeedback()
-                                        android.util.Log.d("DektaHaptic", "drag-start ${tile.id}")
-
-                                        var lastSwapId: String? = null
-                                        var lastSwapPoint = Offset.Zero
-
-                                        try {
-                                            while (true) {
-                                                val event = awaitPointerEvent()
-                                                val step = event.changes.firstOrNull { it.id == down.id } ?: break
-                                                if (!step.pressed) {
-                                                    step.consume()
-                                                    break
-                                                }
-                                                step.consume()
-                                                val ptrRoot = tileCoords?.localToRoot(step.position) ?: continue
-                                                val disp = ptrRoot - startRoot
-                                                if (!dragMoved && disp.getDistance() >= viewConfiguration.touchSlop) {
-                                                    dragMoved = true
-                                                }
-                                                onUpdateDrag(disp, ptrRoot)
-
-                                                val activePageId = activePageIdProvider()
-                                                val metrics = metricsForPage(activePageId)
-                                                if (metrics != null && activePageId == page.id) {
-                                                    val ptrInGrid = ptrRoot - metrics.rootOrigin
-                                                    val target = metrics.layout
-                                                        .filterNot { it.tile.id == BACK_TILE || it.tile.id == ADD_TILE || it.tile.id == tile.id }
-                                                        .firstOrNull { candidate ->
-                                                            val left = candidate.x * metrics.columnStep
-                                                            val top = candidate.y * metrics.rowStep
-                                                            val right = (candidate.x + candidate.w) * metrics.columnStep
-                                                            val bottom = (candidate.y + candidate.h) * metrics.rowStep
-                                                            ptrInGrid.x in left..right && ptrInGrid.y in top..bottom
-                                                        }
-                                                    if (
-                                                        target != null &&
-                                                        (target.tile.id != lastSwapId ||
-                                                            (ptrInGrid - lastSwapPoint).getDistance() > minOf(metrics.columnStep, metrics.rowStep) * 0.45f)
-                                                    ) {
-                                                        lastSwapId = target.tile.id
-                                                        lastSwapPoint = ptrInGrid
-                                                        latestFeedback()
-                                                        android.util.Log.d("DektaHaptic", "swap ${tile.id} -> ${target.tile.id}")
-                                                        latestReorder(tile.id, target.tile.id)
-                                                    }
-                                                }
-                                            }
-                                        } finally {
-                                            val dropPageId = activePageIdProvider()
-                                            val finalDrag = currentDragProvider()
-                                            var nextSelected: String? = null
-                                            if (!dragMoved && dropPageId == page.id) {
-                                                nextSelected = if (!startedInEdit) {
-                                                    tile.id
-                                                } else if (latestSelectedTileId == tile.id) {
-                                                    null
-                                                } else {
-                                                    tile.id
-                                                }
-                                            } else if (finalDrag != null && dropPageId != page.id) {
-                                                val metrics = metricsForPage(dropPageId)
-                                                val target = if (metrics != null) {
-                                                    val ptrInGrid = finalDrag.pointerRoot - metrics.rootOrigin
-                                                    metrics.layout
-                                                        .filterNot { it.tile.id == BACK_TILE || it.tile.id == ADD_TILE || it.tile.id == tile.id }
-                                                        .firstOrNull { candidate ->
-                                                            val left = candidate.x * metrics.columnStep
-                                                            val top = candidate.y * metrics.rowStep
-                                                            val right = (candidate.x + candidate.w) * metrics.columnStep
-                                                            val bottom = (candidate.y + candidate.h) * metrics.rowStep
-                                                            ptrInGrid.x in left..right && ptrInGrid.y in top..bottom
-                                                        }
-                                                } else null
-                                                latestFeedback()
-                                                latestCrossPageDrop(page.id, dropPageId, tile.id, target?.tile?.id)
-                                            }
-                                            // Haptic on release for both same-page and cross-page drops.
-                                            val dropInGrid = if (finalDrag != null) {
-                                                val targetMetrics = metricsForPage(dropPageId)
-                                                if (targetMetrics != null) {
-                                                    val dropRootTopLeft = overlayOriginProvider() + finalDrag.startOverlayTopLeft + finalDrag.movement
-                                                    dropRootTopLeft - targetMetrics.rootOrigin
-                                                } else null
-                                            } else null
-                                            latestFeedback()
-                                            android.util.Log.d("DektaHaptic", "drop ${tile.id} page=$dropPageId selected=$nextSelected")
-                                            onFinishDrag(nextSelected, tile.id, dropInGrid)
-                                        }
-                                    }
-                                }
-                        } else {
-                            Modifier
-                        }
-                        DeckTile(
-                            tile = tile,
-                            connection = connection,
-                            localToggle = toggles[tile.id] == true,
-                            modifier = position
-                                .then(gesture)
-                                .then(if (tile.id == ADD_TILE) Modifier.semantics { contentDescription = "Add tile" } else Modifier),
-                            editing = editing,
-                            dragging = false,
-                            showLabels = showLabels,
-                            cornerRadiusDp = tileCornerRadiusDp,
-                            click = {
-                                when (tile.id) {
-                                    BACK_TILE -> onBack()
-                                    ADD_TILE -> onAdd()
-                                    // Edit-mode taps arrive through the drag gesture, so a hold never opens the dialog.
-                                    else -> if (!editing) onClick(tile)
-                                }
-                            },
-                            longClick = if (!editing && !longPressToEdit && isRealTile) {
-                                {
-                                    feedback()
-                                    onInspectTile(tile)
-                                }
-                            } else null,
-                            onInspect = if (!editing && tile.kind == TileKind.NowPlaying) {
-                                {
-                                    feedback()
-                                    onInspectTile(tile)
-                                }
-                            } else null,
-                            feedback = feedback,
-                        )
-                    }
-                }
-
-                val selectedEntry = if (editing && selectedTileId != null && activeDragTileId == null) {
-                    layout.firstOrNull {
-                        it.tile.id == selectedTileId && it.tile.id != ADD_TILE && it.tile.id != BACK_TILE
-                    }
-                } else null
-                if (selectedEntry != null) {
-                    WidgetResizeFrame(
-                        entry = selectedEntry,
-                        cellWidth = cellWidth,
-                        cellHeight = cellHeight,
-                        gap = gap,
-                        columnStep = columnStep,
-                        rowStep = rowStep,
-                        maxCols = columns.coerceAtMost(4),
-                        cornerRadiusDp = tileCornerRadiusDp,
-                        onResize = { cols, rowsCount -> latestResize(selectedEntry.tile.id, cols, rowsCount) },
-                        feedback = { latestFeedback() },
-                    )
-                }
-            }
-        }
-    }
-}
-
-private enum class ResizeEdge { Left, Right, Top, Bottom }
-
-@Composable
-private fun WidgetResizeFrame(
-    entry: GridItem,
-    cellWidth: Dp,
-    cellHeight: Dp,
-    gap: Dp,
-    columnStep: Float,
-    rowStep: Float,
-    maxCols: Int,
-    cornerRadiusDp: Int,
-    onResize: (Int, Int) -> Unit,
-    feedback: () -> Unit,
-) {
-    val density = LocalDensity.current
-    val motion = rememberMotionEnabled()
-    val frameX by animateDpAsState(with(density) { (entry.x * columnStep).toDp() }, if (motion) spring(dampingRatio = 0.72f, stiffness = 560f) else tween(0), label = "Resize x")
-    val frameY by animateDpAsState(with(density) { (entry.y * rowStep).toDp() }, if (motion) spring(dampingRatio = 0.72f, stiffness = 560f) else tween(0), label = "Resize y")
-    val frameW by animateDpAsState(span(cellWidth, gap, entry.w), if (motion) spring(dampingRatio = 0.72f, stiffness = 560f) else tween(0), label = "Resize w")
-    val frameH by animateDpAsState(span(cellHeight, gap, entry.h) - 2.dp, if (motion) spring(dampingRatio = 0.72f, stiffness = 560f) else tween(0), label = "Resize h")
-
-    val latestEntry by rememberUpdatedState(entry)
-    val latestResize by rememberUpdatedState(onResize)
-    val latestFeedback by rememberUpdatedState(feedback)
-    val latestMaxCols by rememberUpdatedState(maxCols)
-
-    val handleReach = 14.dp
-    Box(
-        modifier = Modifier
-            .zIndex(5f)
-            .offset {
-                IntOffset(
-                    x = (frameX - handleReach).roundToPx(),
-                    y = (frameY - handleReach).roundToPx(),
-                )
-            }
-            .size(frameW + handleReach * 2, frameH + handleReach * 2),
-    ) {
-        Box(
-            modifier = Modifier
-                .padding(handleReach - 2.dp)
-                .fillMaxSize()
-                .border(2.5.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape((cornerRadiusDp.coerceIn(6, 36) + 2).dp)),
-        )
-
-        Surface(
-            shape = CircleShape,
-            color = MaterialTheme.colorScheme.primary,
-            contentColor = MaterialTheme.colorScheme.onPrimary,
-            shadowElevation = 4.dp,
-            modifier = Modifier
-                .align(Alignment.TopEnd)
-                .padding(end = handleReach + 10.dp, top = handleReach + 8.dp),
-        ) {
-            Text(
-                text = "${entry.w} × ${entry.h}",
-                style = MaterialTheme.typography.labelSmall,
-                fontWeight = FontWeight.SemiBold,
-                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
-            )
-        }
-
-        ResizeHandle(
-            edge = ResizeEdge.Left,
-            description = "Resize left",
-            modifier = Modifier.align(Alignment.CenterStart),
-            tileId = entry.tile.id,
-            columnStep = columnStep,
-            rowStep = rowStep,
-            latestEntry = { latestEntry },
-            maxCols = { latestMaxCols },
-            onResize = { c, r -> latestResize(c, r) },
-            feedback = { latestFeedback() },
-        )
-        ResizeHandle(
-            edge = ResizeEdge.Right,
-            description = "Resize right",
-            modifier = Modifier.align(Alignment.CenterEnd),
-            tileId = entry.tile.id,
-            columnStep = columnStep,
-            rowStep = rowStep,
-            latestEntry = { latestEntry },
-            maxCols = { latestMaxCols },
-            onResize = { c, r -> latestResize(c, r) },
-            feedback = { latestFeedback() },
-        )
-        ResizeHandle(
-            edge = ResizeEdge.Top,
-            description = "Resize top",
-            modifier = Modifier.align(Alignment.TopCenter),
-            tileId = entry.tile.id,
-            columnStep = columnStep,
-            rowStep = rowStep,
-            latestEntry = { latestEntry },
-            maxCols = { latestMaxCols },
-            onResize = { c, r -> latestResize(c, r) },
-            feedback = { latestFeedback() },
-        )
-        ResizeHandle(
-            edge = ResizeEdge.Bottom,
-            description = "Resize bottom",
-            modifier = Modifier.align(Alignment.BottomCenter),
-            tileId = entry.tile.id,
-            columnStep = columnStep,
-            rowStep = rowStep,
-            latestEntry = { latestEntry },
-            maxCols = { latestMaxCols },
-            onResize = { c, r -> latestResize(c, r) },
-            feedback = { latestFeedback() },
-        )
-    }
-}
-
-@Composable
-private fun ResizeHandle(
-    edge: ResizeEdge,
-    modifier: Modifier,
-    tileId: String,
-    columnStep: Float,
-    rowStep: Float,
-    latestEntry: () -> GridItem,
-    maxCols: () -> Int,
-    onResize: (Int, Int) -> Unit,
-    feedback: () -> Unit,
-    description: String,
-) {
-    var coords by remember { mutableStateOf<LayoutCoordinates?>(null) }
-    Box(
-        modifier = modifier
-            .size(30.dp)
-            .semantics { contentDescription = description }
-            .onGloballyPositioned { coords = it }
-            .pointerInput(tileId, edge, columnStep, rowStep) {
-                var startRoot = Offset.Zero
-                var startCols = 1
-                var startRows = 1
-                var lastCols = 1
-                var lastRows = 1
-                detectDragGestures(
-                    onDragStart = { offset ->
-                        val current = latestEntry()
-                        startRoot = coords?.localToRoot(offset) ?: offset
-                        startCols = current.w
-                        startRows = current.h
-                        lastCols = current.w
-                        lastRows = current.h
-                        feedback()
-                    },
-                ) { change, _ ->
-                    change.consume()
-                    val currentRoot = coords?.localToRoot(change.position) ?: return@detectDragGestures
-                    val delta = currentRoot - startRoot
-                    val current = latestEntry()
-                    when (edge) {
-                        ResizeEdge.Right -> {
-                            // A tile starting mid-row can only grow into the columns left on its right.
-                            val room = (maxCols() - current.x).coerceAtLeast(1)
-                            val next = (startCols + (delta.x / columnStep).roundToInt()).coerceIn(1, room)
-                            if (next != lastCols) {
-                                lastCols = next
-                                feedback()
-                                onResize(next, current.h)
-                            }
-                        }
-                        ResizeEdge.Left -> {
-                            val next = (startCols + (-delta.x / columnStep).roundToInt()).coerceIn(1, maxCols())
-                            if (next != lastCols) {
-                                lastCols = next
-                                feedback()
-                                onResize(next, current.h)
-                            }
-                        }
-                        ResizeEdge.Bottom -> {
-                            val next = (startRows + (delta.y / rowStep).roundToInt()).coerceIn(1, 3)
-                            if (next != lastRows) {
-                                lastRows = next
-                                feedback()
-                                onResize(current.w, next)
-                            }
-                        }
-                        ResizeEdge.Top -> {
-                            val next = (startRows + (-delta.y / rowStep).roundToInt()).coerceIn(1, 3)
-                            if (next != lastRows) {
-                                lastRows = next
-                                feedback()
-                                onResize(current.w, next)
-                            }
-                        }
-                    }
-                }
-            },
-        contentAlignment = Alignment.Center,
-    ) {
-        Box(
-            modifier = Modifier
-                .size(16.dp)
-                .shadow(4.dp, CircleShape)
-                .clip(CircleShape)
-                .background(MaterialTheme.colorScheme.primary)
-                .border(2.5.dp, MaterialTheme.colorScheme.surface, CircleShape),
-        )
-    }
-}
-
-private fun span(unit: Dp, gap: Dp, count: Int) = unit * count + gap * (count - 1)

@@ -1,24 +1,27 @@
 use crate::{
     net::Host,
     wire::{
-        Action, AppAudio, Audio, Event, MediaOp, NowPlaying, Output, PowerOp, Stats, VolumeOp,
-        WindowOp,
+        Action, AppAudio, Audio, DiskInfo, Event, MediaOp, NowPlaying, Output, PowerOp, Stats,
+        VolumeOp, WindowOp,
     },
 };
 use anyhow::{Result, anyhow, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     mem::{MaybeUninit, size_of},
     os::windows::{ffi::OsStrExt, process::CommandExt},
-    sync::{Arc, atomic::Ordering},
+    sync::{Arc, Condvar, Mutex, atomic::Ordering},
     time::{Duration, Instant},
 };
 use sysinfo::{CpuRefreshKind, Disks, MemoryRefreshKind, Networks, RefreshKind, System};
 use windows::{
+    Foundation::TypedEventHandler,
     Media::Control::{
+        CurrentSessionChangedEventArgs, GlobalSystemMediaTransportControlsSession,
         GlobalSystemMediaTransportControlsSessionManager,
-        GlobalSystemMediaTransportControlsSessionPlaybackStatus,
+        GlobalSystemMediaTransportControlsSessionPlaybackStatus, MediaPropertiesChangedEventArgs,
+        PlaybackInfoChangedEventArgs, SessionsChangedEventArgs,
     },
     Storage::Streams::DataReader,
     Win32::{
@@ -317,7 +320,7 @@ fn updated_volume(operation: VolumeOp, value: f32, current: f32) -> f32 {
 
 fn adjust_volume(app: Option<&str>, operation: VolumeOp, value: Option<f32>) -> Result<()> {
     let _com = Com::init()?;
-    let device = endpoint(&enumerator()?, eRender)?;
+    let device = endpoint(&enumerator()?, eRender).map_err(|_| anyhow!("No active audio output"))?;
     let value = value.unwrap_or(0.05);
     let context = &GUID::zeroed();
     if let Some(app) = app {
@@ -469,7 +472,10 @@ pub fn run(action: Action) -> Result<()> {
         } => adjust_volume(Some(&app), operation, value)?,
         Action::MicMute => {
             let _com = Com::init()?;
-            let input = volume(&endpoint(&enumerator()?, eCapture)?)?;
+            let input = volume(
+                &endpoint(&enumerator()?, eCapture)
+                    .map_err(|_| anyhow!("No active audio input"))?,
+            )?;
             unsafe {
                 input.SetMute(!input.GetMute()?.as_bool(), &GUID::zeroed())?;
             }
@@ -479,14 +485,20 @@ pub fn run(action: Action) -> Result<()> {
             std::process::Command::new(program)
                 .args(args)
                 .creation_flags(0x08000000)
-                .spawn()?;
+                .spawn()
+                .map_err(|err| match err.kind() {
+                    std::io::ErrorKind::NotFound => anyhow!("Program not found"),
+                    std::io::ErrorKind::PermissionDenied => anyhow!("Permission denied"),
+                    _ => anyhow!("Could not run command"),
+                })?;
         }
         Action::Window { operation } => {
             let (hwnd, _) = foreground();
             ensure!(!hwnd.is_invalid(), "No foreground window");
             match operation {
                 WindowOp::Close => unsafe {
-                    PostMessageW(Some(hwnd), WM_CLOSE, WPARAM(0), LPARAM(0))?
+                    PostMessageW(Some(hwnd), WM_CLOSE, WPARAM(0), LPARAM(0))
+                        .map_err(|_| anyhow!("Could not close window"))?
                 },
                 other => {
                     let command = match other {
@@ -503,7 +515,7 @@ pub fn run(action: Action) -> Result<()> {
         Action::Power {
             operation: PowerOp::Lock,
         } => unsafe {
-            LockWorkStation()?;
+            LockWorkStation().map_err(|_| anyhow!("Could not lock workstation"))?;
         },
         Action::Power {
             operation: PowerOp::Sleep,
@@ -584,7 +596,7 @@ impl Gpu {
         Some(gpu)
     }
 
-    fn sample(&self) -> Option<f32> {
+    fn sample(&self) -> Option<(f32, String)> {
         let mut bytes = 0;
         let mut count = 0;
         unsafe {
@@ -599,7 +611,7 @@ impl Gpu {
                 None,
             );
             if bytes == 0 {
-                return Some(0.0);
+                return Some((0.0, String::new()));
             }
             let mut data = vec![
                 MaybeUninit::<PDH_FMT_COUNTERVALUE_ITEM_W>::uninit();
@@ -631,7 +643,20 @@ impl Gpu {
                 *engines.entry(engine.to_owned()).or_default() +=
                     item.FmtValue.Anonymous.doubleValue;
             }
-            Some((engines.into_values().fold(0.0_f64, f64::max) / 100.0).clamp(0.0, 1.0) as f32)
+            let (top_engine, max_val) = engines
+                .into_iter()
+                .max_by(|a, b| a.1.total_cmp(&b.1))
+                .unwrap_or_default();
+            let pct = (max_val / 100.0).clamp(0.0, 1.0) as f32;
+            let engine_label = if pct >= 0.01 {
+                top_engine
+                    .split_once("engtype_")
+                    .map_or(top_engine.as_str(), |(_, kind)| kind)
+                    .to_string()
+            } else {
+                String::new()
+            };
+            Some((pct, engine_label))
         }
     }
 }
@@ -698,40 +723,209 @@ fn sample_media(
     ))
 }
 
+struct MediaSignal {
+    refresh: bool,
+    session_changed: bool,
+}
+
+fn signal_media(signal: &(Mutex<MediaSignal>, Condvar), session_changed: bool) {
+    let mut guard = signal.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    guard.refresh = true;
+    if session_changed {
+        guard.session_changed = true;
+    }
+    signal.1.notify_one();
+}
+
+struct SessionHandlers {
+    session: GlobalSystemMediaTransportControlsSession,
+    media_token: i64,
+    playback_token: i64,
+}
+
+impl Drop for SessionHandlers {
+    fn drop(&mut self) {
+        let _ = self.session.RemoveMediaPropertiesChanged(self.media_token);
+        let _ = self.session.RemovePlaybackInfoChanged(self.playback_token);
+    }
+}
+
+struct MediaSubscription {
+    manager: GlobalSystemMediaTransportControlsSessionManager,
+    current_token: i64,
+    sessions_token: i64,
+    session_handlers: Option<SessionHandlers>,
+}
+
+impl MediaSubscription {
+    fn new(signal: &Arc<(Mutex<MediaSignal>, Condvar)>) -> Result<Self> {
+        let manager = GlobalSystemMediaTransportControlsSessionManager::RequestAsync()?.join()?;
+        let current_signal = signal.clone();
+        let current_token = manager.CurrentSessionChanged(&TypedEventHandler::<
+            GlobalSystemMediaTransportControlsSessionManager,
+            CurrentSessionChangedEventArgs,
+        >::new(move |_, _| {
+            signal_media(&current_signal, true);
+            Ok(())
+        }))?;
+        let sessions_signal = signal.clone();
+        let sessions_token = manager.SessionsChanged(&TypedEventHandler::<
+            GlobalSystemMediaTransportControlsSessionManager,
+            SessionsChangedEventArgs,
+        >::new(move |_, _| {
+            signal_media(&sessions_signal, true);
+            Ok(())
+        }))?;
+        let mut sub = Self {
+            manager,
+            current_token,
+            sessions_token,
+            session_handlers: None,
+        };
+        sub.rebind_session(signal);
+        Ok(sub)
+    }
+
+    fn rebind_session(&mut self, signal: &Arc<(Mutex<MediaSignal>, Condvar)>) {
+        self.session_handlers = None;
+        let Ok(session) = self.manager.GetCurrentSession() else {
+            return;
+        };
+        let media_signal = signal.clone();
+        let Ok(media_token) = session.MediaPropertiesChanged(&TypedEventHandler::<
+            GlobalSystemMediaTransportControlsSession,
+            MediaPropertiesChangedEventArgs,
+        >::new(move |_, _| {
+            signal_media(&media_signal, false);
+            Ok(())
+        })) else {
+            return;
+        };
+        let playback_signal = signal.clone();
+        let Ok(playback_token) = session.PlaybackInfoChanged(&TypedEventHandler::<
+            GlobalSystemMediaTransportControlsSession,
+            PlaybackInfoChangedEventArgs,
+        >::new(move |_, _| {
+            signal_media(&playback_signal, false);
+            Ok(())
+        })) else {
+            let _ = session.RemoveMediaPropertiesChanged(media_token);
+            return;
+        };
+        self.session_handlers = Some(SessionHandlers {
+            session,
+            media_token,
+            playback_token,
+        });
+    }
+}
+
+impl Drop for MediaSubscription {
+    fn drop(&mut self) {
+        self.session_handlers = None;
+        let _ = self.manager.RemoveCurrentSessionChanged(self.current_token);
+        let _ = self.manager.RemoveSessionsChanged(self.sessions_token);
+    }
+}
+
 pub fn start_telemetry(host: Arc<Host>) {
-    let media_host = host.clone();
+    const MEDIA_FALLBACK_REFRESH: Duration = Duration::from_secs(30);
+    let media_signal = Arc::new((
+        Mutex::new(MediaSignal {
+            refresh: true,
+            session_changed: false,
+        }),
+        Condvar::new(),
+    ));
+
+    let wake_host = host.clone();
+    let wake_signal = media_signal.clone();
     tauri::async_runtime::spawn(async move {
-        let mut interval = tokio::time::interval(Duration::from_secs(2));
-        let mut last = NowPlaying::default();
-        let mut source = String::new();
         loop {
-            interval.tick().await;
-            if media_host.listeners.load(Ordering::Acquire) == 0 {
-                continue;
-            }
-            let previous = std::mem::take(&mut last);
-            let previous_source = std::mem::take(&mut source);
-            let result = tokio::task::spawn_blocking(move || {
-                let _com = Com::init().ok()?;
-                let manager = GlobalSystemMediaTransportControlsSessionManager::RequestAsync()
-                    .ok()?
-                    .join()
-                    .ok()?;
-                sample_media(&manager, &previous, &previous_source).ok()
-            })
-            .await
-            .ok()
-            .flatten();
-            let (next, next_source) = result.unwrap_or_default();
-            // Only republish when something actually changed; avoids cloning and
-            // re-serializing the album art every poll.
-            if next != last || next_source != source {
-                last = next;
-                source = next_source;
-                media_host.publish(Event::NowPlaying(last.clone()));
-            }
+            wake_host.media_wake.notified().await;
+            signal_media(&wake_signal, false);
         }
     });
+
+    let media_host = host.clone();
+    let _ = std::thread::Builder::new()
+        .name("dekta-media".into())
+        .spawn(move || {
+            let Ok(_com) = Com::init() else {
+                return;
+            };
+            let mut subscription: Option<MediaSubscription> = None;
+            let mut last = NowPlaying::default();
+            let mut source = String::new();
+            let mut force_publish = true;
+
+            loop {
+                if media_host.listeners.load(Ordering::Acquire) == 0 {
+                    subscription = None;
+                    force_publish = true;
+                    let mut guard = media_signal
+                        .0
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    while media_host.listeners.load(Ordering::Acquire) == 0 {
+                        guard.refresh = false;
+                        guard.session_changed = false;
+                        guard = media_signal
+                            .1
+                            .wait(guard)
+                            .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    }
+                    continue;
+                }
+
+                if subscription.is_none() {
+                    subscription = MediaSubscription::new(&media_signal).ok();
+                }
+
+                let session_changed = {
+                    let mut guard = media_signal
+                        .0
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    guard.refresh = false;
+                    std::mem::replace(&mut guard.session_changed, false)
+                };
+
+                if let Some(sub) = subscription.as_mut() {
+                    if session_changed
+                        || (sub.session_handlers.is_none() && sub.manager.GetCurrentSession().is_ok())
+                    {
+                        sub.rebind_session(&media_signal);
+                    }
+                    let (next, next_source) =
+                        sample_media(&sub.manager, &last, &source).unwrap_or_default();
+                    if force_publish || next != last || next_source != source {
+                        last = next;
+                        source = next_source;
+                        force_publish = false;
+                        media_host.publish(Event::NowPlaying(last.clone()));
+                    }
+                }
+
+                let mut guard = media_signal
+                    .0
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if !guard.refresh && media_host.listeners.load(Ordering::Acquire) > 0 {
+                    let (g, _) = media_signal
+                        .1
+                        .wait_timeout(guard, MEDIA_FALLBACK_REFRESH)
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    guard = g;
+                }
+                let woke_from_event = guard.refresh;
+                drop(guard);
+                if woke_from_event && media_host.listeners.load(Ordering::Acquire) > 0 {
+                    // Coalesce paired MediaPropertiesChanged + PlaybackInfoChanged bursts.
+                    std::thread::sleep(Duration::from_millis(35));
+                }
+            }
+        });
 
     tauri::async_runtime::spawn(async move {
         // Populate the CPU list so per-core frequency is available for the deck meters.
@@ -744,12 +938,19 @@ pub fn start_telemetry(host: Arc<Host>) {
         let gpu = Gpu::new();
         let mut disks = Disks::new_with_refreshed_list();
         let mut last_disks = Instant::now();
-        let (mut disk_free, mut disk_total) = disk_usage(&disks);
+        let (mut disk_free, mut disk_total, mut disk_list) = collect_disks(&disks);
         let (mut session_rx, mut session_tx) = (0_u64, 0_u64);
         let mut last_stats = Instant::now();
         let mut last_audio = Instant::now() - Duration::from_secs(1);
         let mut last_gpu = Instant::now() - Duration::from_secs(2);
-        let mut gpu_level = None;
+        let mut gpu_level: Option<f32> = None;
+        let mut gpu_engine = String::new();
+        let cpu_brand = system
+            .cpus()
+            .first()
+            .map(|cpu| cpu.brand().trim().to_string())
+            .unwrap_or_default();
+        let cpu_cores = system.cpus().len().min(u32::MAX as usize) as u32;
         let mut pid = u32::MAX;
         let mut was_idle = true;
         let mut interval = tokio::time::interval(Duration::from_millis(125));
@@ -796,16 +997,23 @@ pub fn start_telemetry(host: Arc<Host>) {
                 // The PDH GPU query allocates and walks every engine; half the
                 // cadence is enough for a meter and halves that cost.
                 if last_gpu.elapsed() >= Duration::from_secs(2) || was_idle {
-                    gpu_level = gpu.as_ref().and_then(Gpu::sample);
+                    if let Some((level, engine)) = gpu.as_ref().and_then(Gpu::sample) {
+                        gpu_level = Some(level);
+                        gpu_engine = engine;
+                    } else {
+                        gpu_level = None;
+                        gpu_engine.clear();
+                    }
                     last_gpu = Instant::now();
                 }
                 session_rx = session_rx.saturating_add(rates.0);
                 session_tx = session_tx.saturating_add(rates.1);
                 if last_disks.elapsed() >= Duration::from_secs(15) {
                     disks.refresh(true);
-                    let (free, total) = disk_usage(&disks);
+                    let (free, total, list) = collect_disks(&disks);
                     disk_free = free;
                     disk_total = total;
+                    disk_list = list;
                     last_disks = Instant::now();
                 }
                 host.publish(Event::Stats(Stats {
@@ -827,6 +1035,12 @@ pub fn start_telemetry(host: Arc<Host>) {
                     uptime_secs: System::uptime(),
                     session_rx_bytes: session_rx,
                     session_tx_bytes: session_tx,
+                    cpu_cores,
+                    cpu_brand: cpu_brand.clone(),
+                    swap_used_bytes: system.used_swap(),
+                    swap_total_bytes: system.total_swap(),
+                    gpu_engine: gpu_engine.clone(),
+                    disks: disk_list.clone(),
                 }));
                 last_stats = Instant::now();
             }
@@ -835,13 +1049,50 @@ pub fn start_telemetry(host: Arc<Host>) {
     });
 }
 
-fn disk_usage(disks: &Disks) -> (u64, u64) {
-    disks.iter().fold((0_u64, 0_u64), |(free, total), disk| {
-        (
-            free.saturating_add(disk.available_space()),
-            total.saturating_add(disk.total_space()),
-        )
-    })
+fn format_mount(raw: &str) -> String {
+    if raw.len() > 1 && raw.ends_with(['\\', '/']) {
+        raw.trim_end_matches(['\\', '/']).to_string()
+    } else {
+        raw.to_string()
+    }
+}
+
+fn collect_disks(disks: &Disks) -> (u64, u64, Vec<DiskInfo>) {
+    let mut free_sum = 0_u64;
+    let mut total_sum = 0_u64;
+    let mut list = Vec::new();
+    let mut seen = BTreeSet::new();
+    for disk in disks.iter() {
+        let total = disk.total_space();
+        if total == 0 {
+            continue;
+        }
+        let mount = format_mount(&disk.mount_point().to_string_lossy());
+        if !seen.insert(mount.clone()) {
+            continue;
+        }
+        let free = disk.available_space().min(total);
+        free_sum = free_sum.saturating_add(free);
+        total_sum = total_sum.saturating_add(total);
+        let name = disk.name().to_string_lossy().trim().to_string();
+        let kind = match disk.kind() {
+            sysinfo::DiskKind::SSD => "SSD",
+            sysinfo::DiskKind::HDD => "HDD",
+            sysinfo::DiskKind::Unknown(_) => "",
+        }
+        .to_string();
+        let file_system = disk.file_system().to_string_lossy().trim().to_string();
+        list.push(DiskInfo {
+            mount,
+            name,
+            free_bytes: free,
+            total_bytes: total,
+            kind,
+            file_system,
+        });
+    }
+    list.sort_by(|a, b| a.mount.cmp(&b.mount));
+    (free_sum, total_sum, list)
 }
 
 fn write_wide(dst: &mut [u16], text: &str) {
@@ -880,4 +1131,16 @@ pub fn notify_tray_minimized(hwnd_raw: isize) {
             }
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn formats_windows_and_posix_mounts() {
+        assert_eq!(format_mount("C:\\"), "C:");
+        assert_eq!(format_mount("D:/"), "D:");
+        assert_eq!(format_mount("/"), "/");
+    }
 }

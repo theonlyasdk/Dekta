@@ -290,11 +290,266 @@ private fun SequenceFields(steps: List<Action>, audio: Event.State, change: (Lis
 }
 
 @Composable
+fun TilePresetScreen(
+    paths: List<PagePath>,
+    depth: Int,
+    dismiss: () -> Unit,
+    onSelectPreset: (TilePreset) -> Unit,
+    onCustomizePreset: (TilePreset) -> Unit,
+    onCustomTile: () -> Unit,
+) {
+    BackHandler(onBack = dismiss)
+    val presets = remember(depth, paths) {
+        TilePresets.all(depth = depth, defaultDestination = paths.firstOrNull()?.id)
+    }
+    val groups = remember(presets) { presets.groupBy { it.category } }
+
+    Surface(
+        modifier = Modifier.fillMaxSize(),
+        color = MaterialTheme.colorScheme.surface,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .windowInsetsPadding(WindowInsets.displayCutout)
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                val (backInteraction, backScale) = rememberLiquidPress()
+                Surface(
+                    onClick = dismiss,
+                    interactionSource = backInteraction,
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.surfaceContainer,
+                    contentColor = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier
+                        .size(44.dp)
+                        .graphicsLayer {
+                            scaleX = backScale.value
+                            scaleY = backScale.value
+                        },
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Back", Modifier.size(20.dp))
+                    }
+                }
+                Column {
+                    Text(
+                        text = "Add tile",
+                        style = MaterialTheme.typography.headlineSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                    Text(
+                        text = "Choose a preset",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+
+            BoxWithConstraints(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth(),
+            ) {
+                val columns = if (maxWidth >= 540.dp) 2 else 1
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(16.dp),
+                ) {
+                    groups.forEach { (category, items) ->
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text(
+                                text = category,
+                                color = MaterialTheme.colorScheme.primary,
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.padding(horizontal = 4.dp),
+                            )
+                            items.chunked(columns).forEach { rowItems ->
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    rowItems.forEach { preset ->
+                                        TilePresetCard(
+                                            preset = preset,
+                                            modifier = Modifier.weight(1f),
+                                            onClick = { onSelectPreset(preset) },
+                                            onCustomize = { onCustomizePreset(preset) },
+                                        )
+                                    }
+                                    repeat(columns - rowItems.size) {
+                                        Spacer(Modifier.weight(1f))
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    HorizontalDivider(
+                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f),
+                    )
+
+                    val (customInteraction, customScale) = rememberLiquidPress()
+                    Surface(
+                        onClick = onCustomTile,
+                        interactionSource = customInteraction,
+                        shape = RoundedCornerShape(22.dp),
+                        color = MaterialTheme.colorScheme.primaryContainer,
+                        contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(bottom = 8.dp)
+                            .graphicsLayer {
+                                scaleX = customScale.value
+                                scaleY = customScale.value
+                            },
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 18.dp, vertical = 16.dp),
+                            horizontalArrangement = Arrangement.spacedBy(14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Surface(
+                                shape = CircleShape,
+                                color = MaterialTheme.colorScheme.primary,
+                                contentColor = MaterialTheme.colorScheme.onPrimary,
+                                modifier = Modifier.size(40.dp),
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(Icons.Rounded.Add, null, Modifier.size(22.dp))
+                                }
+                            }
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(2.dp),
+                            ) {
+                                Text(
+                                    text = "Add custom tile",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                                Text(
+                                    text = "Create a button, toggle, fader, or widget from scratch",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f),
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            Icon(Icons.Rounded.ChevronRight, null, Modifier.size(22.dp))
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TilePresetCard(
+    preset: TilePreset,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+    onCustomize: () -> Unit,
+) {
+    val palette = preset.tile.tint.palette()
+    val (interaction, scale) = rememberLiquidPress()
+    Surface(
+        onClick = onClick,
+        interactionSource = interaction,
+        shape = RoundedCornerShape(20.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        contentColor = MaterialTheme.colorScheme.onSurface,
+        modifier = modifier.graphicsLayer {
+            scaleX = scale.value
+            scaleY = scale.value
+        },
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 14.dp, end = 6.dp, top = 12.dp, bottom = 12.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Surface(
+                shape = RoundedCornerShape(13.dp),
+                color = palette.container,
+                contentColor = palette.onContainer,
+                modifier = Modifier.size(40.dp),
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    DeckIcon(preset.tile.icon, palette.onContainer, size = 20.dp)
+                }
+            }
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = preset.name,
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    Surface(
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                        contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                    ) {
+                        Text(
+                            text = "${preset.tile.cols}×${preset.tile.rows}",
+                            style = MaterialTheme.typography.labelSmall,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp),
+                        )
+                    }
+                }
+                Text(
+                    text = preset.detail,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            IconButton(onClick = onCustomize) {
+                Icon(
+                    imageVector = Icons.Rounded.Tune,
+                    contentDescription = "Customize ${preset.name}",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+        }
+    }
+}
+
+@Composable
 fun TileEditorScreen(
     initial: Tile?,
+    isNew: Boolean = initial == null,
     paths: List<PagePath>,
     depth: Int,
     audio: Event.State,
+    disks: List<Event.DiskInfo> = emptyList(),
     cornerRadiusDp: Int = 24,
     dismiss: () -> Unit,
     save: (Tile) -> Unit,
@@ -388,7 +643,7 @@ fun TileEditorScreen(
                         }
                     }
                     Text(
-                        text = if (initial == null) "Add tile" else "Edit tile",
+                        text = if (isNew) "Add tile" else "Edit tile",
                         style = MaterialTheme.typography.headlineSmall,
                         fontWeight = FontWeight.SemiBold,
                         color = MaterialTheme.colorScheme.onSurface,
@@ -630,7 +885,33 @@ fun TileEditorScreen(
                                     fontWeight = FontWeight.SemiBold,
                                 )
                                 DektaDropdown("Metric", Widget.entries, Widget::label, tile.widget, Modifier.fillMaxWidth()) {
-                                    tile = tile.copy(widget = it)
+                                    tile = tile.copy(widget = it, disk = if (it == Widget.Disk) tile.disk else "")
+                                }
+                                if (tile.widget == Widget.Disk) {
+                                    val diskOptions = (listOf("") + disks.map { it.mount } +
+                                        listOfNotNull(tile.disk.takeIf { it.isNotBlank() }))
+                                        .distinctBy { it.uppercase() }
+                                    DektaDropdown(
+                                        label = "Disk",
+                                        values = diskOptions,
+                                        name = { mount ->
+                                            if (mount.isBlank()) "All disks"
+                                            else disks.firstOrNull { it.mount.equals(mount, true) }?.let { d ->
+                                                if (d.name.isNotBlank()) "${d.mount} (${d.name})" else d.mount
+                                            } ?: mount
+                                        },
+                                        selected = tile.disk,
+                                        modifier = Modifier.fillMaxWidth(),
+                                    ) {
+                                        tile = tile.copy(disk = it)
+                                    }
+                                    if (disks.isEmpty()) {
+                                        Text(
+                                            text = "Connect your PC to pick a specific drive, or keep All disks.",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
                                 }
                             }
                             tile.kind == TileKind.Page -> {

@@ -87,5 +87,29 @@ class WireTest {
             apps = listOf(AppAudio("chrome.exe", 0.5f, false)),
         )
         assertEquals(state, WireJson.decodeFromString<Event>(WireJson.encodeToString<Event>(state)))
+
+        val stats: Event = Event.Stats(
+            cpu = 0.42f,
+            ram = 0.65f,
+            gpu = 0.18f,
+            cpuMhz = 3800,
+            cpuCores = 16,
+            cpuBrand = "Ryzen 7",
+            diskFreeBytes = 300_000_000_000L,
+            diskTotalBytes = 1_000_000_000_000L,
+            gpuEngine = "3D",
+            disks = listOf(
+                Event.DiskInfo("C:", "Windows", 100_000_000_000L, 500_000_000_000L, "SSD", "NTFS"),
+                Event.DiskInfo("D:", "Data", 200_000_000_000L, 500_000_000_000L, "HDD", "NTFS"),
+            ),
+        )
+        assertEquals(stats, WireJson.decodeFromString<Event>(WireJson.encodeToString<Event>(stats)))
+
+        val legacyStats = WireJson.decodeFromString<Event>(
+            """{"v":1,"type":"stats","cpu":0.5,"disk_free_bytes":100,"disk_total_bytes":400}""",
+        ) as Event.Stats
+        assertEquals(100L, legacyStats.diskFreeBytes)
+        assertEquals(400L, legacyStats.diskTotalBytes)
+        assertTrue(legacyStats.disks.isEmpty())
     }
 }

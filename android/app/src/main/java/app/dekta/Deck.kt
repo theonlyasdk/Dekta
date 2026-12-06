@@ -49,6 +49,7 @@ data class Tile(
     val action: Action? = null,
     val offAction: Action? = null,
     val widget: Widget = Widget.CPU,
+    val disk: String = "",
     val children: List<Page> = emptyList(),
     val destination: String? = null,
     val vertical: Boolean = true,
@@ -58,6 +59,7 @@ data class Tile(
     })
 
     fun valid(): Boolean = label.length <= 40 && cols in 1..4 && rows in 1..3 &&
+        disk.length <= 64 &&
         icon.emoji.length <= 24 && (icon.image?.length ?: 0) <= 120_000 &&
         (icon.glyph != Glyph.Emoji || icon.emoji.isNotBlank()) &&
         (icon.glyph != Glyph.Image || icon.image != null) &&
@@ -168,11 +170,22 @@ data class Preferences(
 )
 
 @Serializable
+data class SavedHost(
+    val pairing: Pairing,
+    val name: String = "",
+) {
+    fun displayName(): String = name.ifBlank {
+        pairing.addresses.firstOrNull() ?: "USB PC (${pairing.hostId.take(6)})"
+    }
+}
+
+@Serializable
 data class LocalDeck(
     val profiles: List<Profile> = starterDeck(),
     val manualProfile: String? = null,
     val preferences: Preferences = Preferences(),
     val pairing: Pairing? = null,
+    val hosts: List<SavedHost> = emptyList(),
     val toggles: Map<String, Boolean> = emptyMap(),
 )
 
@@ -224,10 +237,17 @@ fun tileIds(pages: List<Page>): Set<String> = allTiles(pages).map { it.id }.toSe
 
 /** Drops remembered toggle state for tiles (or whole profiles) that no longer exist. */
 fun LocalDeck.prunedToggles(): LocalDeck {
-    if (toggles.isEmpty()) return this
-    val live = profiles.flatMap { tileIds(it.pages) }.toSet()
-    val kept = toggles.filterKeys { it in live }
-    return if (kept.size == toggles.size) this else copy(toggles = kept)
+    var result = this
+    if (toggles.isNotEmpty()) {
+        val live = profiles.flatMap { tileIds(it.pages) }.toSet()
+        val kept = toggles.filterKeys { it in live }
+        if (kept.size != toggles.size) result = result.copy(toggles = kept)
+    }
+    if (pairing != null && hosts.none { it.pairing.hostId == pairing.hostId }) {
+        val label = pairing.addresses.firstOrNull() ?: "PC ${hosts.size + 1}"
+        result = result.copy(hosts = hosts + SavedHost(pairing = pairing, name = label))
+    }
+    return result
 }
 
 fun findFolder(pages: List<Page>, id: String): Tile? =
@@ -269,6 +289,241 @@ fun pageNameError(name: String, pages: List<Page>, currentId: String? = null): S
 }
 
 data class DeckPreset(val id: String, val name: String, val detail: String, val pages: List<Page>)
+
+data class TilePreset(
+    val id: String,
+    val name: String,
+    val detail: String,
+    val category: String,
+    val tile: Tile,
+    val needsConfig: Boolean = false,
+)
+
+object TilePresets {
+    fun all(depth: Int = 0, defaultDestination: String? = null): List<TilePreset> = buildList {
+        fun meter(id: String, widget: Widget, tint: Tint, glyph: Glyph, detail: String, cols: Int = 1, rows: Int = 1) =
+            TilePreset(
+                id = id,
+                name = widget.label,
+                detail = detail,
+                category = "System monitors",
+                tile = Tile(label = widget.label, icon = TileIcon(glyph), kind = TileKind.Meter, widget = widget, tint = tint, cols = cols, rows = rows),
+            )
+
+        add(meter("cpu", Widget.CPU, Tint.Aqua, Glyph.Chip, "CPU usage, clock speed & threads", cols = 2))
+        add(meter("ram", Widget.RAM, Tint.Violet, Glyph.Chip, "Memory used, free & total capacity", cols = 2))
+        add(meter("gpu", Widget.GPU, Tint.Magenta, Glyph.Chip, "GPU utilization & active engine"))
+        add(meter("disk", Widget.Disk, Tint.Lime, Glyph.Monitor, "Drive name, used & total storage", cols = 2))
+        add(meter("network", Widget.Network, Tint.Lime, Glyph.Network, "Live download, upload & session total", cols = 2))
+        add(meter("uptime", Widget.Uptime, Tint.Violet, Glyph.Clock, "PC uptime & boot time"))
+        add(
+            TilePreset(
+                id = "clock",
+                name = "Clock",
+                detail = "Local time, date & timezone",
+                category = "System monitors",
+                tile = Tile(label = "Clock", icon = TileIcon(Glyph.Clock), tint = Tint.Amber, kind = TileKind.Clock),
+            ),
+        )
+
+        add(
+            TilePreset(
+                id = "now-playing",
+                name = "Now playing",
+                detail = "Active track, artist, art & playback",
+                category = "Audio & media",
+                tile = Tile(label = "Now playing", icon = TileIcon(Glyph.Music), tint = Tint.Amber, kind = TileKind.NowPlaying, cols = 2),
+            ),
+        )
+        add(
+            TilePreset(
+                id = "volume-fader",
+                name = "Volume fader",
+                detail = "Vertical master volume slider",
+                category = "Audio & media",
+                tile = Tile(label = "Volume", icon = TileIcon(Glyph.Audio), tint = Tint.Aqua, cols = 1, rows = 2, kind = TileKind.Fader, action = Action.Volume(VolumeOperation.Set), vertical = true),
+            ),
+        )
+        add(
+            TilePreset(
+                id = "volume-knob",
+                name = "Volume knob",
+                detail = "Rotary master volume dial",
+                category = "Audio & media",
+                tile = Tile(label = "Volume", icon = TileIcon(Glyph.Audio), tint = Tint.Aqua, kind = TileKind.Knob, action = Action.Volume(VolumeOperation.Set)),
+            ),
+        )
+        add(
+            TilePreset(
+                id = "mute",
+                name = "Mute",
+                detail = "Toggle master audio mute",
+                category = "Audio & media",
+                tile = Tile(label = "Mute", icon = TileIcon(Glyph.Mute), tint = Tint.Magenta, kind = TileKind.Toggle, action = Action.Volume(VolumeOperation.Mute)),
+            ),
+        )
+        add(
+            TilePreset(
+                id = "mic-mute",
+                name = "Mic mute",
+                detail = "Toggle microphone mute",
+                category = "Audio & media",
+                tile = Tile(label = "Mic mute", icon = TileIcon(Glyph.Mic), tint = Tint.Red, kind = TileKind.Toggle, action = Action.MicMute),
+            ),
+        )
+        add(
+            TilePreset(
+                id = "play-pause",
+                name = "Play / Pause",
+                detail = "Toggle media playback",
+                category = "Audio & media",
+                tile = Tile(label = "Play / Pause", icon = TileIcon(Glyph.Play), tint = Tint.Violet, action = Action.Media(MediaOperation.PlayPause)),
+            ),
+        )
+        add(
+            TilePreset(
+                id = "previous",
+                name = "Previous",
+                detail = "Skip to previous track",
+                category = "Audio & media",
+                tile = Tile(label = "Previous", icon = TileIcon(Glyph.Previous), tint = Tint.Violet, action = Action.Media(MediaOperation.Previous)),
+            ),
+        )
+        add(
+            TilePreset(
+                id = "next",
+                name = "Next",
+                detail = "Skip to next track",
+                category = "Audio & media",
+                tile = Tile(label = "Next", icon = TileIcon(Glyph.Next), tint = Tint.Violet, action = Action.Media(MediaOperation.Next)),
+            ),
+        )
+
+        add(
+            TilePreset(
+                id = "copy",
+                name = "Copy",
+                detail = "Ctrl + C",
+                category = "Shortcuts & apps",
+                tile = Tile(label = "Copy", icon = TileIcon(Glyph.Keyboard), tint = Tint.Aqua, action = Action.Hotkey(listOf(0x11, 0x43))),
+            ),
+        )
+        add(
+            TilePreset(
+                id = "paste",
+                name = "Paste",
+                detail = "Ctrl + V",
+                category = "Shortcuts & apps",
+                tile = Tile(label = "Paste", icon = TileIcon(Glyph.Keyboard), tint = Tint.Aqua, action = Action.Hotkey(listOf(0x11, 0x56))),
+            ),
+        )
+        add(
+            TilePreset(
+                id = "undo",
+                name = "Undo",
+                detail = "Ctrl + Z",
+                category = "Shortcuts & apps",
+                tile = Tile(label = "Undo", icon = TileIcon(Glyph.Back), tint = Tint.Amber, action = Action.Hotkey(listOf(0x11, 0x5A))),
+            ),
+        )
+        add(
+            TilePreset(
+                id = "screenshot",
+                name = "Screenshot",
+                detail = "Win + Shift + S snipping tool",
+                category = "Shortcuts & apps",
+                tile = Tile(label = "Screenshot", icon = TileIcon(Glyph.Monitor), tint = Tint.Magenta, action = Action.Hotkey(listOf(0x5B, 0x10, 0x53))),
+            ),
+        )
+        add(
+            TilePreset(
+                id = "task-manager",
+                name = "Task Manager",
+                detail = "Ctrl + Shift + Esc",
+                category = "Shortcuts & apps",
+                tile = Tile(label = "Tasks", icon = TileIcon(Glyph.Terminal), tint = Tint.Red, action = Action.Hotkey(listOf(0x11, 0x10, 0x1B))),
+            ),
+        )
+        add(
+            TilePreset(
+                id = "terminal",
+                name = "Terminal",
+                detail = "Launch Windows Terminal",
+                category = "Shortcuts & apps",
+                tile = Tile(label = "Terminal", icon = TileIcon(Glyph.Terminal), tint = Tint.Violet, action = Action.Launch("wt.exe")),
+            ),
+        )
+
+        add(
+            TilePreset(
+                id = "win-minimize",
+                name = "Minimize",
+                detail = "Minimize active window",
+                category = "Window, power & layout",
+                tile = Tile(label = "Minimize", icon = TileIcon(Glyph.Window), tint = Tint.Aqua, action = Action.Window(WindowOperation.Minimize)),
+            ),
+        )
+        add(
+            TilePreset(
+                id = "win-maximize",
+                name = "Maximize",
+                detail = "Maximize active window",
+                category = "Window, power & layout",
+                tile = Tile(label = "Maximize", icon = TileIcon(Glyph.Window), tint = Tint.Aqua, action = Action.Window(WindowOperation.Maximize)),
+            ),
+        )
+        add(
+            TilePreset(
+                id = "win-close",
+                name = "Close window",
+                detail = "Close active window",
+                category = "Window, power & layout",
+                tile = Tile(label = "Close", icon = TileIcon(Glyph.Window), tint = Tint.Red, action = Action.Window(WindowOperation.Close)),
+            ),
+        )
+        add(
+            TilePreset(
+                id = "lock-pc",
+                name = "Lock PC",
+                detail = "Lock Windows workstation",
+                category = "Window, power & layout",
+                tile = Tile(label = "Lock PC", icon = TileIcon(Glyph.Lock), tint = Tint.Red, action = Action.Power(PowerOperation.Lock)),
+            ),
+        )
+        add(
+            TilePreset(
+                id = "sleep-pc",
+                name = "Sleep PC",
+                detail = "Put PC to sleep",
+                category = "Window, power & layout",
+                tile = Tile(label = "Sleep", icon = TileIcon(Glyph.Power), tint = Tint.Amber, action = Action.Power(PowerOperation.Sleep)),
+            ),
+        )
+        if (depth < 8) {
+            add(
+                TilePreset(
+                    id = "folder",
+                    name = "Folder",
+                    detail = "Nested folder of tile pages",
+                    category = "Window, power & layout",
+                    tile = Tile(label = "Folder", icon = TileIcon(Glyph.Folder), tint = Tint.Violet, kind = TileKind.Folder, children = listOf(Page())),
+                ),
+            )
+        }
+        if (defaultDestination != null) {
+            add(
+                TilePreset(
+                    id = "page-link",
+                    name = "Page link",
+                    detail = "Jump to another deck page",
+                    category = "Window, power & layout",
+                    tile = Tile(label = "Page", icon = TileIcon(Glyph.Page), tint = Tint.Aqua, kind = TileKind.Page, destination = defaultDestination),
+                    needsConfig = true,
+                ),
+            )
+        }
+    }
+}
 
 fun Page.fresh(): Page = copy(id = newId(), tiles = tiles.map { it.copy(id = newId(), children = it.children.map(Page::fresh)) })
 

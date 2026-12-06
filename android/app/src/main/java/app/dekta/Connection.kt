@@ -134,12 +134,16 @@ class Connection(private val context: Context) {
         add(Widget.RAM, event.ram)
         add(Widget.GPU, event.gpu)
         if (event.diskTotalBytes > 0) {
-            add(Widget.Disk, (event.diskFreeBytes.toDouble() / event.diskTotalBytes).toFloat())
+            val used = (event.diskTotalBytes - event.diskFreeBytes).coerceAtLeast(0L)
+            add(Widget.Disk, (used.toDouble() / event.diskTotalBytes).toFloat())
         }
+        val totalBps = (event.rxBps + event.txBps).coerceAtLeast(0L)
+        val netNormalized = (kotlin.math.ln(1.0 + totalBps / 1024.0) / kotlin.math.ln(1.0 + 125_000.0)).toFloat()
+        add(Widget.Network, netNormalized)
     }
 
-    fun reset() {
-        histories.values.forEach { it.clear() }
+    fun reset(clearHistory: Boolean = true) {
+        if (clearHistory) histories.values.forEach { it.clear() }
         _link.value = Link()
         _audio.value = Event.State()
         _stats.value = Event.Stats()

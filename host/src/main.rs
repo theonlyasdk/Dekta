@@ -9,10 +9,12 @@ use anyhow::Result;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use net::{Host, View};
 use qrcode::{QrCode, render::svg};
+use serde::Serialize;
 use std::{
     fs,
     path::{Path, PathBuf},
     sync::Arc,
+    time::Duration,
 };
 use tauri::{
     AppHandle, Manager, State, WindowEvent,
@@ -110,15 +112,36 @@ fn pairing_qr(host: State<'_, Arc<Host>>) -> Result<String, String> {
     qr_image(&payload)
 }
 
+#[derive(Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+enum UsbPairingResponse {
+    Qr { image: String },
+    SelectDevice { devices: Vec<usb::UsbDevice> },
+}
+
 #[tauri::command]
-async fn usb_pairing_qr(host: State<'_, Arc<Host>>) -> Result<String, String> {
+async fn usb_pairing_qr(
+    host: State<'_, Arc<Host>>,
+    serial: Option<String>,
+) -> Result<UsbPairingResponse, String> {
     let view = host.view();
     if let Some(error) = view.error {
         return Err(error);
     }
-    usb::forward(view.port).await.map_err(ui_error)?;
-    let payload = host.new_pairing(Some(view.port)).map_err(ui_error)?;
-    qr_image(&payload)
+    match usb::forward(view.port, serial.as_deref())
+        .await
+        .map_err(ui_error)?
+    {
+        usb::ForwardOutcome::Multiple(devices) => {
+            Ok(UsbPairingResponse::SelectDevice { devices })
+        }
+        usb::ForwardOutcome::Forwarded(_) => {
+            let payload = host.new_pairing(Some(view.port)).map_err(ui_error)?;
+            Ok(UsbPairingResponse::Qr {
+                image: qr_image(&payload)?,
+            })
+        }
+    }
 }
 
 fn qr_image(payload: &str) -> Result<String, String> {
@@ -151,16 +174,25 @@ fn device_revoke(host: State<'_, Arc<Host>>, id: String) -> Result<(), String> {
 }
 
 #[tauri::command]
-fn configure(
+async fn configure(
     app: AppHandle,
     host: State<'_, Arc<Host>>,
     port: u16,
     startup: bool,
     close_to_tray: bool,
 ) -> Result<(), String> {
+    let previous_port = host.view().port;
     host.configure(port, startup, close_to_tray).map_err(ui_error)?;
+    if previous_port != port {
+        usb::cleanup_port(previous_port).await;
+    }
     refresh_tray(&app, &host.view());
     Ok(())
+}
+
+#[tauri::command]
+fn regenerate_identity(host: State<'_, Arc<Host>>) -> Result<(), String> {
+    host.regenerate_identity().map_err(ui_error)
 }
 
 fn main() -> tauri::Result<()> {
@@ -168,6 +200,7 @@ fn main() -> tauri::Result<()> {
         .plugin(tauri_plugin_single_instance::init(|app, _, _| show(app)))
         .setup(|app| {
             let host = Host::open(data_directory(app)?)?;
+            host.set_app(app.handle().clone());
             let opened = host.view();
             let menu = build_tray_menu(app, &opened)?;
             let icon = app
@@ -240,9 +273,19 @@ fn main() -> tauri::Result<()> {
             pairing_decide,
             device_rename,
             device_revoke,
-            configure
+            configure,
+            regenerate_identity
         ])
-        .run(tauri::generate_context!())
+        .build(tauri::generate_context!())?
+        .run(|_, event| {
+            if let tauri::RunEvent::Exit = event {
+                let _ = tauri::async_runtime::block_on(tokio::time::timeout(
+                    Duration::from_secs(2),
+                    usb::cleanup_all(),
+                ));
+            }
+        });
+    Ok(())
 }
 
 #[cfg(test)]

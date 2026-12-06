@@ -1,6 +1,47 @@
 /* Minimal layout, color-scheme, and native <dialog> zoom rules on top of Bootstrap 5.3.9 */
 :root {
   color-scheme: light dark;
+  --scrollbar-thumb: #6c757d;
+  --scrollbar-track: #212529;
+  scrollbar-width: thin;
+  scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
+}
+
+[data-bs-theme="light"] {
+  --scrollbar-thumb: #6c757d;
+  --scrollbar-track: #f8f9fa;
+}
+
+@media (prefers-contrast: more) {
+  :root {
+    --scrollbar-thumb: #ffffff;
+    --scrollbar-track: #000000;
+  }
+
+  [data-bs-theme="light"] {
+    --scrollbar-thumb: #000000;
+    --scrollbar-track: #ffffff;
+  }
+}
+
+@supports not (scrollbar-color: auto) {
+  :root {
+    scrollbar-width: auto;
+  }
+
+  ::-webkit-scrollbar {
+    width: 8px;
+    height: 8px;
+  }
+
+  ::-webkit-scrollbar-thumb {
+    background: var(--scrollbar-thumb);
+    border-radius: 999px;
+  }
+
+  ::-webkit-scrollbar-track {
+    background: var(--scrollbar-track);
+  }
 }
 
 :root:has(> head > meta[name="color-scheme"][content="dark"]) {
@@ -78,6 +119,10 @@ body {
   display: none;
 }
 
+.device-dot {
+  font-size: 0.45rem;
+}
+
 #qr {
   display: block;
   width: 210px;
@@ -89,7 +134,7 @@ body {
   border-bottom-color: var(--bs-popover-header-bg);
 }
 
-dialog.pairing-dialog {
+dialog.dekta-dialog {
   width: calc(100vw - 2rem);
   max-width: 340px;
   color: inherit;
@@ -104,7 +149,7 @@ dialog.pairing-dialog {
   }
 }
 
-dialog.pairing-dialog[open]:where(:not([data-closing])) {
+dialog.dekta-dialog[open]:where(:not([data-closing])) {
   opacity: 1;
 
   @starting-style {
@@ -120,11 +165,11 @@ dialog.pairing-dialog[open]:where(:not([data-closing])) {
   }
 }
 
-dialog.pairing-dialog:modal {
+dialog.dekta-dialog:modal {
   overscroll-behavior: contain;
 }
 
-dialog.pairing-dialog::backdrop {
+dialog.dekta-dialog::backdrop {
   background-color: rgba(0, 0, 0, 0);
   backdrop-filter: blur(0px);
   overflow: hidden;
@@ -135,7 +180,7 @@ dialog.pairing-dialog::backdrop {
   transition-behavior: allow-discrete;
 }
 
-dialog.pairing-dialog[open]:where(:not([data-closing]))::backdrop {
+dialog.dekta-dialog[open]:where(:not([data-closing]))::backdrop {
   background-color: rgba(0, 0, 0, 0.55);
   backdrop-filter: blur(4px);
 
@@ -146,8 +191,8 @@ dialog.pairing-dialog[open]:where(:not([data-closing]))::backdrop {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  dialog.pairing-dialog,
-  dialog.pairing-dialog::backdrop {
+  dialog.dekta-dialog,
+  dialog.dekta-dialog::backdrop {
     transition-duration: 0.08s;
   }
 }

@@ -68,8 +68,11 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import java.time.LocalDateTime
+import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.time.format.FormatStyle
+import java.time.format.TextStyle
+import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.atan2
 import kotlin.math.cos
@@ -136,7 +139,7 @@ fun DeckIcon(icon: TileIcon, color: Color, modifier: Modifier = Modifier, size: 
 }
 
 @Composable
-private fun TileLabel(
+internal fun TileLabel(
     label: String,
     color: Color,
     modifier: Modifier = Modifier,
@@ -189,6 +192,7 @@ fun DeckTile(
     dragging: Boolean = false,
     showLabels: Boolean = true,
     cornerRadiusDp: Int = 24,
+    pageNames: Map<String, String> = emptyMap(),
     click: () -> Unit,
     longClick: (() -> Unit)? = null,
     onInspect: (() -> Unit)? = null,
@@ -427,15 +431,80 @@ fun DeckTile(
                     }
                 } else {
                     val compact = tile.cols == 1 && tile.rows == 1
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(if (compact) 5.dp else 8.dp),
-                    ) {
-                        DeckIcon(tile.icon, contentColor, size = if (compact) 23.dp else 26.dp)
-                        if (showLabels || isAddTile || isBackTile || editT > 0.01f) {
-                            val labelAlpha = if (showLabels || isAddTile || isBackTile) 1f else editT.coerceIn(0f, 1f)
-                            Box(Modifier.graphicsLayer { alpha = labelAlpha }) {
-                                TileLabel(tile.label, contentColor, maxLines = if (tile.cols >= 2) 2 else 1)
+                    val wide = tile.cols >= 2
+                    val tall = tile.rows >= 2
+                    val needAudio = !isAddTile && !isBackTile &&
+                        (tile.kind == TileKind.Toggle || tile.action is Action.Output)
+                    val audioState = if (needAudio) {
+                        connection.audio.collectAsStateWithLifecycle().value
+                    } else null
+                    val detailText = if (!isAddTile && !isBackTile) {
+                        tileDetailSubtitle(tile, audioState, localToggle, pageNames, wide = wide, tall = tall)
+                    } else null
+                    val showDetail = showLabels &&
+                        detailText != null &&
+                        !detailText.equals(tile.label, ignoreCase = true)
+
+                    if (wide && !tall && !isAddTile && !isBackTile) {
+                        Row(
+                            modifier = Modifier.fillMaxSize(),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterHorizontally),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            DeckIcon(tile.icon, contentColor, size = 28.dp)
+                            if (showLabels || editT > 0.01f) {
+                                val labelAlpha = if (showLabels) 1f else editT.coerceIn(0f, 1f)
+                                Column(
+                                    modifier = Modifier
+                                        .weight(1f, fill = false)
+                                        .graphicsLayer { alpha = labelAlpha },
+                                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                                ) {
+                                    TileLabel(tile.label, contentColor, maxLines = 1)
+                                    if (showDetail) {
+                                        Text(
+                                            text = detailText,
+                                            color = contentColor.copy(alpha = 0.74f),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(if (compact) 3.dp else 6.dp),
+                        ) {
+                            DeckIcon(
+                                tile.icon,
+                                contentColor,
+                                size = when {
+                                    tall -> 30.dp
+                                    compact -> 22.dp
+                                    else -> 26.dp
+                                },
+                            )
+                            if (showLabels || isAddTile || isBackTile || editT > 0.01f) {
+                                val labelAlpha = if (showLabels || isAddTile || isBackTile) 1f else editT.coerceIn(0f, 1f)
+                                Column(
+                                    modifier = Modifier.graphicsLayer { alpha = labelAlpha },
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                                ) {
+                                    TileLabel(tile.label, contentColor, maxLines = if (wide) 2 else 1)
+                                    if (showDetail) {
+                                        Text(
+                                            text = detailText,
+                                            color = contentColor.copy(alpha = 0.74f),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            maxLines = if (tall) 2 else 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
@@ -445,847 +514,80 @@ fun DeckTile(
     }
 }
 
-@Composable
-private fun Clock(tile: Tile, palette: TilePalette, showLabels: Boolean) {
-    val now by produceState(LocalDateTime.now()) {
-        while (true) {
-            val current = LocalDateTime.now()
-            value = current
-            val intoMinute = current.second * 1000L + current.nano / 1_000_000L
-            delay((60_000L - intoMinute).coerceAtLeast(1L))
-        }
-    }
-    // Localized short time follows the phone's 12/24-hour setting.
-    val timeFormat = remember { DateTimeFormatter.ofLocalizedTime(FormatStyle.SHORT) }
-    val dateFormat = remember { DateTimeFormatter.ofPattern("EEE d MMM") }
-    Column(
-        Modifier.fillMaxSize(),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.SpaceBetween,
-    ) {
-        Text(
-            text = now.format(dateFormat).uppercase(),
-            color = palette.accent,
-            style = MaterialTheme.typography.labelSmall,
-            fontWeight = FontWeight.SemiBold,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
-        Text(
-            text = now.format(timeFormat),
-            color = MaterialTheme.colorScheme.onSurface,
-            style = MaterialTheme.typography.headlineSmall.copy(fontFeatureSettings = "tnum"),
-            fontWeight = FontWeight.SemiBold,
-            maxLines = 1,
-            softWrap = false,
-        )
-        if (showLabels && tile.label.isNotBlank()) {
-            Text(
-                text = tile.label,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                style = MaterialTheme.typography.labelMedium,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
+internal fun tileDetailSubtitle(
+    tile: Tile,
+    audio: Event.State?,
+    localToggle: Boolean,
+    pageNames: Map<String, String>,
+    wide: Boolean,
+    tall: Boolean,
+): String? = when (tile.kind) {
+    TileKind.Folder -> {
+        val count = tile.children.sumOf { it.tiles.size }
+        val pages = tile.children.size
+        if (wide || tall) {
+            "$pages ${if (pages == 1) "page" else "pages"} · $count ${if (count == 1) "tile" else "tiles"}"
         } else {
-            Spacer(Modifier.height(14.dp))
+            "$count ${if (count == 1) "tile" else "tiles"}"
         }
     }
-}
-
-@Composable
-private fun Meter(tile: Tile, palette: TilePalette, connection: Connection) {
-    val stats by connection.stats.collectAsStateWithLifecycle()
-    val value = meterValue(tile.widget, stats)
-    val wide = tile.cols >= 2
-    val tall = tile.rows >= 2
-    val motion = rememberMotionEnabled()
-    val animatedLevel by animateFloatAsState(
-        targetValue = (value ?: 0f).coerceIn(0f, 1f),
-        animationSpec = if (motion) LiquidSpatialSpring else tween(0),
-        label = "Meter level",
-    )
-    val detailed = wide
-    val graph = wide && tall
-    val history = connection.history(tile.widget)
-    Column(
-        Modifier
-            .fillMaxSize()
-            .semantics { contentDescription = meterDescription(tile, stats) },
-        verticalArrangement = Arrangement.SpaceBetween,
-    ) {
-        Row(
-            Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Icon(tile.icon.glyph.vector, null, Modifier.size(16.dp), tint = palette.accent)
-            Text(
-                text = tile.label,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                style = MaterialTheme.typography.labelMedium,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-        if (tile.widget == Widget.Network) {
-            Column(verticalArrangement = Arrangement.spacedBy(if (tall) 2.dp else 3.dp)) {
-                Text(
-                    text = "↓ " + if (tall) rate(stats.rxBps) else compactRate(stats.rxBps),
-                    color = MaterialTheme.colorScheme.onSurface,
-                    style = (if (tall) MaterialTheme.typography.titleSmall else MaterialTheme.typography.bodyMedium)
-                        .copy(fontFeatureSettings = "tnum"),
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Text(
-                    text = "↑ " + if (tall) rate(stats.txBps) else compactRate(stats.txBps),
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    style = MaterialTheme.typography.bodyMedium.copy(fontFeatureSettings = "tnum"),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                if (tall) {
-                    Text(
-                        text = "Σ " + bytesText(stats.sessionRxBytes + stats.sessionTxBytes) + " this session",
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-            }
-        } else if (tile.widget == Widget.Uptime) {
-            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(
-                    text = duration(stats.uptimeSecs),
-                    color = MaterialTheme.colorScheme.onSurface,
-                    style = (if (wide) MaterialTheme.typography.headlineSmall else MaterialTheme.typography.titleLarge)
-                        .copy(fontFeatureSettings = "tnum"),
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                )
-                Text(
-                    text = "since the PC started",
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    style = MaterialTheme.typography.labelSmall,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-        } else {
-            Row(
-                Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.Bottom,
-            ) {
-                Text(
-                    text = percentText(value),
-                    color = MaterialTheme.colorScheme.onSurface,
-                    style = (if (wide) MaterialTheme.typography.titleLarge else MaterialTheme.typography.headlineSmall)
-                        .copy(fontFeatureSettings = "tnum"),
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                )
-                // Wider tiles get the real numbers next to the percentage.
-                val detail = if (detailed) detailFor(tile.widget, stats) else null
-                if (detail != null) {
-                    Text(
-                        text = detail,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
-                        maxLines = 1,
-                        modifier = Modifier.padding(bottom = 3.dp),
-                    )
-                }
-            }
-            if (graph) {
-                Sparkline(
-                    values = history,
-                    color = palette.accent,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .weight(1f)
-                        .heightIn(min = 26.dp),
-                )
-            } else {
-                MeterBar(level = animatedLevel, palette = palette, history = history, modifier = Modifier.fillMaxWidth())
-            }
-        }
+    TileKind.Page -> {
+        val dest = tile.destination?.let { pageNames[it] }
+        if (dest != null) "→ $dest" else "Page link"
     }
-}
-
-@Composable
-private fun MeterBar(level: Float, palette: TilePalette, history: List<Float>, modifier: Modifier) {
-    val trackColor = MaterialTheme.colorScheme.surfaceContainerHighest
-    Column(modifier, verticalArrangement = Arrangement.spacedBy(5.dp)) {
-        Canvas(
-            Modifier
-                .fillMaxWidth()
-                .height(9.dp)
-                .drawWithCache {
-                    val corner = CornerRadius(size.height / 2f)
-                    onDrawBehind {
-                        drawRoundRect(trackColor, cornerRadius = corner)
-                        if (level > 0.01f) {
-                            val fillWidth = (size.width * level).coerceAtLeast(size.height)
-                            drawRoundRect(palette.accent, size = Size(fillWidth, size.height), cornerRadius = corner)
-                        }
-                    }
-                },
-        ) {}
-        // A small trend keeps the bottom of a tight tile informative instead of blank.
-        MicroTrend(history, palette.accent, Modifier.fillMaxWidth().height(9.dp))
-    }
-}
-
-@Composable
-private fun MicroTrend(values: List<Float>, color: Color, modifier: Modifier) {
-    Canvas(modifier) {
-        if (values.size < 2) return@Canvas
-        val stepX = size.width / (values.size - 1)
-        val line = Path()
-        values.forEachIndexed { index, raw ->
-            val x = index * stepX
-            val y = size.height * (0.15f + 0.7f * (1f - raw.coerceIn(0f, 1f)))
-            if (index == 0) line.moveTo(x, y) else line.lineTo(x, y)
+    TileKind.Toggle -> {
+        val active = if (tile.action.hasToggleFeedback()) audio?.toggleState(tile.action) == true else localToggle
+        val stateLabel = when (tile.action) {
+            Action.MicMute -> if (active) "Muted" else "Live"
+            is Action.Volume -> if (tile.action.operation == VolumeOperation.Mute) {
+                if (active) "Muted" else "Active"
+            } else if (active) "On" else "Off"
+            is Action.AppVolume -> if (tile.action.operation == VolumeOperation.Mute) {
+                if (active) "Muted" else "Active"
+            } else if (active) "On" else "Off"
+            is Action.Output -> if (active) "Selected" else actionSummary(tile.action, audio)
+            else -> if (active) "On" else "Off"
         }
-        drawPath(line, color.copy(alpha = 0.6f), style = Stroke(width = 1.5.dp.toPx(), cap = StrokeCap.Round))
+        if (wide || tall) {
+            val summary = actionSummary(tile.action, audio)
+            if (summary != null && summary != stateLabel) "$stateLabel · $summary" else stateLabel
+        } else stateLabel
     }
-}
-
-@Composable
-internal fun Sparkline(values: List<Float>, color: Color, modifier: Modifier) {
-    Canvas(modifier) {
-        if (values.size < 2) return@Canvas
-        val stepX = size.width / (values.size - 1)
-        val line = Path()
-        values.forEachIndexed { index, raw ->
-            val x = index * stepX
-            val y = size.height * (1f - raw.coerceIn(0f, 1f))
-            if (index == 0) line.moveTo(x, y) else line.lineTo(x, y)
-        }
-        val area = Path().apply {
-            addPath(line)
-            lineTo(size.width, size.height)
-            lineTo(0f, size.height)
-            close()
-        }
-        drawPath(area, color.copy(alpha = 0.18f))
-        drawPath(line, color, style = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round))
-        drawCircle(
-            color = color,
-            radius = 2.5.dp.toPx(),
-            center = Offset(size.width, size.height * (1f - values.last().coerceIn(0f, 1f))),
-        )
-    }
-}
-
-internal fun detailFor(widget: Widget, stats: Event.Stats): String? = when (widget) {
-    Widget.CPU -> stats.cpuMhz.takeIf { it > 0 }?.let { mhz ->
-        if (mhz >= 1000) "%.2f GHz".format(mhz / 1000f) else "$mhz MHz"
-    }
-    Widget.RAM -> if (stats.ramTotalBytes > 0) {
-        "%.1f / %.0f GB".format(stats.ramUsedBytes / GIB, stats.ramTotalBytes / GIB)
-    } else null
-    Widget.Disk -> if (stats.diskTotalBytes > 0) {
-        "%.0f GB free".format(stats.diskFreeBytes / GIB)
-    } else null
+    TileKind.Button -> actionSummary(tile.action, audio)
     else -> null
 }
 
-internal const val GIB = 1_073_741_824.0
+private val keyDisplayNames = mapOf(
+    0x11 to "Ctrl", 0x10 to "Shift", 0x12 to "Alt", 0x5B to "Win", 0x0D to "Enter",
+    0x1B to "Esc", 0x09 to "Tab", 0x20 to "Space", 0x08 to "Bksp", 0x2E to "Del",
+) + (1..24).associate { (0x6F + it) to "F$it" }
 
-internal fun meterValue(widget: Widget, stats: Event.Stats): Float? = when (widget) {
-    Widget.CPU -> stats.cpu
-    Widget.RAM -> stats.ram
-    Widget.GPU -> stats.gpu
-    Widget.Disk -> if (stats.diskTotalBytes > 0) {
-        (stats.diskFreeBytes.toDouble() / stats.diskTotalBytes).toFloat().coerceIn(0f, 1f)
-    } else null
-    Widget.Network, Widget.Uptime -> null
-}
-
-internal fun percentText(value: Float?): String = when {
-    value == null -> "—"
-    value * 100f < 10f -> "%.1f%%".format(value * 100f)
-    else -> (value * 100f).roundToInt().toString() + "%"
-}
-
-private fun meterDescription(tile: Tile, stats: Event.Stats): String = when (tile.widget) {
-    Widget.Uptime -> "Uptime " + duration(stats.uptimeSecs)
-    Widget.Network -> "Network down " + rate(stats.rxBps) + ", up " + rate(stats.txBps)
-    Widget.Disk -> "Disk " + percentText(meterValue(Widget.Disk, stats)) + " free"
-    else -> tile.widget.label + " " + percentText(meterValue(tile.widget, stats))
-}
-
-internal fun duration(seconds: Long): String = when {
-    seconds <= 0 -> "—"
-    seconds >= 86_400 -> "%dd %dh".format(seconds / 86_400, seconds % 86_400 / 3600)
-    seconds >= 3_600 -> "%dh %dm".format(seconds / 3600, seconds % 3600 / 60)
-    seconds >= 60 -> "${seconds / 60}m"
-    else -> "${seconds}s"
-}
-
-internal fun bytesText(bytes: Long): String = when {
-    bytes >= 1_073_741_824 -> "%.1f GB".format(bytes / GIB)
-    bytes >= 1_048_576 -> "%.0f MB".format(bytes / 1_048_576.0)
-    bytes >= 1024 -> "%.0f KB".format(bytes / 1024.0)
-    else -> "$bytes B"
-}
-
-private fun compactRate(bytes: Long): String = when {
-    bytes >= 1_048_576 -> "%.1fM/s".format(bytes / 1_048_576.0)
-    bytes >= 1024 -> "%.0fK/s".format(bytes / 1024.0)
-    else -> "${bytes}B/s"
-}
-
-internal fun rate(bytes: Long): String = when {
-    bytes >= 1_048_576 -> "%.1f MB/s".format(bytes / 1_048_576.0)
-    bytes >= 1024 -> "%.0f KB/s".format(bytes / 1024.0)
-    else -> "$bytes B/s"
-}
-
-@Composable
-private fun Media(
-    tile: Tile,
-    palette: TilePalette,
-    connection: Connection,
-    onInspect: (() -> Unit)? = null,
-) {
-    val media by connection.media.collectAsStateWithLifecycle()
-    val motion = rememberMotionEnabled()
-    val artSize = if (tile.rows >= 2) 58.dp else 46.dp
-    Row(
-        Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        if (media.art != null) {
-            DecodedImage(media.art, Modifier.size(artSize))
-        } else {
-            Surface(
-                modifier = Modifier.size(artSize),
-                shape = RoundedCornerShape(14.dp),
-                color = palette.container,
-                contentColor = palette.onContainer,
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    DeckIcon(tile.icon, palette.onContainer)
-                }
-            }
-        }
-        AnimatedContent(
-            targetState = media.title to media.artist,
-            modifier = Modifier.weight(1f),
-            transitionSpec = {
-                if (motion) {
-                    (fadeIn(tween(220)) + slideInVertically { it / 3 }) togetherWith
-                        (fadeOut(tween(150)) + slideOutVertically { -it / 3 })
-                } else {
-                    fadeIn(tween(0)) togetherWith fadeOut(tween(0))
-                }
-            },
-            label = "Media text",
-        ) { (title, artist) ->
-            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                TileLabel(title.ifBlank { tile.label }, MaterialTheme.colorScheme.onSurface)
-                if (artist.isNotBlank()) {
-                    TileLabel(artist, MaterialTheme.colorScheme.onSurfaceVariant, small = true)
-                }
-            }
-        }
-        if (media.playing) {
-            Box(
-                Modifier
-                    .size(7.dp)
-                    .clip(CircleShape)
-                    .background(palette.accent),
-            )
-        }
-        if (media.title.isNotBlank()) {
-            Surface(
-                shape = CircleShape,
-                color = palette.container,
-                contentColor = palette.onContainer,
-                modifier = Modifier.size(32.dp),
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(
-                        imageVector = if (media.playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                        contentDescription = if (media.playing) "Playing" else "Paused",
-                        modifier = Modifier.size(18.dp),
-                    )
-                }
-            }
-        }
-        if (onInspect != null) {
-            Surface(
-                onClick = onInspect,
-                shape = CircleShape,
-                color = MaterialTheme.colorScheme.surfaceContainerHighest,
-                contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.size(28.dp),
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(
-                        imageVector = Icons.Rounded.OpenInFull,
-                        contentDescription = "Open Now Playing details",
-                        modifier = Modifier.size(14.dp),
-                    )
-                }
-            }
-        }
+private fun actionSummary(action: Action?, audio: Event.State?): String? = when (action) {
+    is Action.Hotkey -> action.keys.joinToString("+") { code ->
+        keyDisplayNames[code]
+            ?: if (code in 0x30..0x39 || code in 0x41..0x5A) code.toChar().toString() else "0x${code.toString(16)}"
     }
-}
-
-@Composable
-private fun Fader(
-    tile: Tile,
-    palette: TilePalette,
-    connection: Connection,
-    showLabels: Boolean,
-    feedback: () -> Unit,
-    onAdjusting: (Boolean) -> Unit,
-    longClick: () -> Unit,
-    interactive: Boolean = true,
-) {
-    val action = tile.action ?: return
-    val audio by connection.audio.collectAsStateWithLifecycle()
-    val level = audio.faderValue(action)
-    var dragging by remember { mutableStateOf(false) }
-    var local by remember { mutableFloatStateOf(0f) }
-    var lastSent by remember { mutableStateOf<Long?>(null) }
-    val isKnob = tile.kind == TileKind.Knob
-    val isVertical = tile.kind == TileKind.Fader && tile.vertical
-    val currentAdjusting by rememberUpdatedState(onAdjusting)
-    val currentFeedback by rememberUpdatedState(feedback)
-    val currentLongClick by rememberUpdatedState(longClick)
-    val currentLevel by rememberUpdatedState(level)
-    val targetProgress = (if (dragging || lastSent != null) local else level ?: 0f).coerceIn(0f, 1f)
-    val motion = rememberMotionEnabled()
-    val animatedProgress by animateFloatAsState(
-        targetValue = targetProgress,
-        animationSpec = if (!motion || dragging) tween(0) else spring(dampingRatio = 0.86f, stiffness = 420f),
-        label = "Fader level",
-    )
-    val displayPercent = (animatedProgress.coerceIn(0f, 1f) * 100).roundToInt()
-    val mutedOutput = tile.action is Action.Volume && audio.muted == true
-    val thumbScale by animateFloatAsState(
-        targetValue = if (dragging) 1.14f else 1f,
-        animationSpec = if (motion) LiquidSpring else tween(0),
-        label = "Thumb bounce",
-    )
-
-    LaunchedEffect(lastSent, level) {
-        if (lastSent != null) {
-            val current = level
-            if (current != null && abs(current - local) < 0.008f) lastSent = null
-            else {
-                delay(650)
-                lastSent = null
-            }
-        }
+    is Action.Text -> "“${action.text.trim().take(16)}”"
+    is Action.Launch -> action.target.trim().substringAfterLast('\\').substringAfterLast('/')
+    is Action.Media -> when (action.operation) {
+        MediaOperation.PlayPause -> "Play / Pause"
+        MediaOperation.Next -> "Next track"
+        MediaOperation.Previous -> "Previous"
+        MediaOperation.Stop -> "Stop"
     }
-
-    val input = Modifier
-        .progressSemantics(targetProgress)
-        .semantics {
-            contentDescription = tile.label.ifBlank { "Volume" }
-            setProgress { value ->
-                local = value.coerceIn(0f, 1f)
-                lastSent = SystemClock.elapsedRealtime()
-                connection.slider(tile.id, action, local, final = true)
-                true
-            }
-        }
-        .pointerInput(tile.id, action, isKnob, isVertical, interactive) {
-            if (!interactive) return@pointerInput
-            awaitEachGesture {
-                val down = awaitFirstDown()
-                var changed = false
-                val center = Offset(size.width / 2f, size.height / 2f)
-                val edgePad = when {
-                    isKnob -> 0f
-                    isVertical -> size.width / 2f
-                    else -> size.height / 2f
-                }
-                fun update(position: Offset) {
-                    local = when {
-                        isKnob -> {
-                            val angle = Math.toDegrees(atan2((position.y - center.y).toDouble(), (position.x - center.x).toDouble()))
-                            ((angle + 225.0).mod(360.0) / 270.0).toFloat()
-                                .let { if (it > 1f) if (local >= 0.5f) 1f else 0f else it }
-                        }
-                        isVertical -> {
-                            (1f - (position.y - edgePad) / (size.height - edgePad * 2f).coerceAtLeast(1f)).coerceIn(0f, 1f)
-                        }
-                        else -> {
-                            ((position.x - edgePad) / (size.width - edgePad * 2f).coerceAtLeast(1f)).coerceIn(0f, 1f)
-                        }
-                    }
-                }
-                local = currentLevel ?: local
-                val gesture = withTimeoutOrNull(viewConfiguration.longPressTimeoutMillis) {
-                    var event: androidx.compose.ui.input.pointer.PointerInputChange
-                    do {
-                        event = awaitPointerEvent().changes.firstOrNull { it.id == down.id } ?: return@withTimeoutOrNull false
-                        if (event.isConsumed) return@withTimeoutOrNull false
-                        if (!event.pressed || (event.position - down.position).getDistance() >= viewConfiguration.touchSlop) {
-                            event.consume()
-                            if (!event.pressed) {
-                                currentFeedback()
-                                update(event.position)
-                                lastSent = SystemClock.elapsedRealtime()
-                                connection.slider(tile.id, action, local, final = true)
-                                return@withTimeoutOrNull false
-                            }
-                            currentFeedback()
-                            update(event.position)
-                            connection.slider(tile.id, action, local, final = false)
-                            return@withTimeoutOrNull true
-                        }
-                    } while (event.pressed)
-                    false
-                }
-                if (gesture == null) currentLongClick()
-                if (gesture != true) return@awaitEachGesture
-                dragging = true
-                currentAdjusting(true)
-                try {
-                    do {
-                        val step = awaitPointerEvent().changes.firstOrNull { it.id == down.id } ?: break
-                        step.consume()
-                        if (step.pressed) {
-                            changed = true
-                            update(step.position)
-                            connection.slider(tile.id, action, local, final = false)
-                        }
-                    } while (step.pressed)
-                } finally {
-                    dragging = false
-                    currentAdjusting(false)
-                    if (changed || local != currentLevel) {
-                        lastSent = SystemClock.elapsedRealtime()
-                        connection.slider(tile.id, action, local, final = true)
-                    }
-                }
-            }
-        }
-
-    when {
-        isKnob -> {
-            Column(
-                Modifier.fillMaxSize(),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.Center,
-            ) {
-                Dial(
-                    level = animatedProgress,
-                    palette = palette,
-                    capColor = MaterialTheme.colorScheme.surfaceContainerHighest,
-                    thumbScale = thumbScale,
-                    modifier = Modifier
-                        .weight(1f, fill = false)
-                        .widthIn(max = 82.dp)
-                        .aspectRatio(1f)
-                        .then(input),
-                )
-                if (showLabels && tile.label.isNotBlank()) {
-                    Spacer(Modifier.height(4.dp))
-                    TileLabel(tile.label, MaterialTheme.colorScheme.onSurfaceVariant, small = true)
-                }
-            }
-        }
-        isVertical -> {
-            BoxWithConstraints(
-                Modifier
-                    .fillMaxSize()
-                    .combinedClickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null,
-                        onLongClick = longClick,
-                        onClick = {},
-                    ),
-            ) {
-                val wideSplit = maxWidth >= maxHeight * 1.25f
-                if (wideSplit) {
-                    Row(
-                        Modifier.fillMaxSize(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Column(
-                            Modifier
-                                .weight(1f)
-                                .padding(end = 12.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterVertically),
-                        ) {
-                            Row(
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                if (tile.icon.glyph != Glyph.Image && tile.icon.glyph != Glyph.Emoji) {
-                                    Icon(tile.icon.glyph.vector, null, Modifier.size(18.dp), tint = palette.accent)
-                                }
-                                if (showLabels && tile.label.isNotBlank()) {
-                                    Text(
-                                        text = tile.label,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        style = MaterialTheme.typography.labelLarge,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                }
-                            }
-                            Text(
-                                text = if (mutedOutput) "Muted" else "$displayPercent%",
-                                color = if (mutedOutput) palette.accent else MaterialTheme.colorScheme.onSurface,
-                                style = MaterialTheme.typography.headlineSmall.copy(fontFeatureSettings = "tnum"),
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1,
-                            )
-                        }
-                        VerticalLiquidCapsuleSlider(
-                            progress = animatedProgress,
-                            thumbScale = thumbScale,
-                            trackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
-                            fillColor = palette.accent,
-                            tickColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.28f),
-                            activeTickColor = Color.White.copy(alpha = 0.45f),
-                            modifier = Modifier
-                                .width(44.dp)
-                                .fillMaxHeight()
-                                .then(input),
-                        )
-                    }
-                } else {
-                    Column(
-                        Modifier.fillMaxSize(),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            if (tile.icon.glyph != Glyph.Image && tile.icon.glyph != Glyph.Emoji) {
-                                Icon(tile.icon.glyph.vector, null, Modifier.size(15.dp), tint = palette.accent)
-                            }
-                            Text(
-                                text = if (mutedOutput) "Muted" else "$displayPercent%",
-                                color = if (mutedOutput) palette.accent else MaterialTheme.colorScheme.onSurface,
-                                style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = "tnum"),
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1,
-                            )
-                        }
-                        VerticalLiquidCapsuleSlider(
-                            progress = animatedProgress,
-                            thumbScale = thumbScale,
-                            trackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
-                            fillColor = palette.accent,
-                            tickColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.28f),
-                            activeTickColor = Color.White.copy(alpha = 0.45f),
-                            modifier = Modifier
-                                .weight(1f)
-                                .width(48.dp)
-                                .then(input),
-                        )
-                        val showVerticalLabel = showLabels &&
-                            tile.label.isNotBlank() &&
-                            tile.action !is Action.Volume &&
-                            !tile.label.equals("Volume", ignoreCase = true)
-                        if (showVerticalLabel) {
-                            TileLabel(tile.label, MaterialTheme.colorScheme.onSurfaceVariant, small = true)
-                        }
-                    }
-                }
-            }
-        }
-        else -> {
-            Column(
-                Modifier
-                    .fillMaxSize()
-                    .combinedClickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null,
-                        onLongClick = longClick,
-                        onClick = {},
-                    ),
-                verticalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterVertically),
-            ) {
-                Row(
-                    Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    if (tile.icon.glyph != Glyph.Image && tile.icon.glyph != Glyph.Emoji) {
-                        Icon(tile.icon.glyph.vector, null, Modifier.size(18.dp), tint = palette.accent)
-                    }
-                    if (showLabels) {
-                        Text(
-                            text = tile.label,
-                            modifier = Modifier.weight(1f),
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            style = MaterialTheme.typography.labelLarge,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    } else {
-                        Spacer(Modifier.weight(1f))
-                    }
-                    Text(
-                        text = "$displayPercent%",
-                        color = MaterialTheme.colorScheme.onSurface,
-                        style = MaterialTheme.typography.titleMedium.copy(fontFeatureSettings = "tnum"),
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                    )
-                }
-                LiquidCapsuleSlider(
-                    progress = animatedProgress,
-                    thumbScale = thumbScale,
-                    trackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
-                    fillColor = palette.accent,
-                    tickColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.28f),
-                    activeTickColor = Color.White.copy(alpha = 0.45f),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(42.dp)
-                        .then(input),
-                )
-            }
-        }
+    is Action.Volume -> when (action.operation) {
+        VolumeOperation.Up -> "Vol +${((action.value ?: 0.05f) * 100).roundToInt()}%"
+        VolumeOperation.Down -> "Vol −${((action.value ?: 0.05f) * 100).roundToInt()}%"
+        VolumeOperation.Mute -> "Master mute"
+        VolumeOperation.Set -> "Set ${((action.value ?: 0f) * 100).roundToInt()}%"
     }
-}
-
-@Composable
-private fun LiquidCapsuleSlider(
-    progress: Float,
-    thumbScale: Float,
-    trackColor: Color,
-    fillColor: Color,
-    tickColor: Color,
-    activeTickColor: Color,
-    modifier: Modifier,
-) {
-    Canvas(modifier) {
-        val h = size.height
-        val r = h / 2f
-        val corner = CornerRadius(r)
-        val thumbCenterX = r + (size.width - h) * progress.coerceIn(0f, 1f)
-        val fillWidth = (thumbCenterX + r).coerceIn(h, size.width)
-        val tickRadius = 2.2.dp.toPx()
-
-        drawRoundRect(trackColor, cornerRadius = corner)
-        drawRoundRect(fillColor, size = Size(fillWidth, h), cornerRadius = corner)
-
-        for (i in 0..4) {
-            val tickX = r + (size.width - h) * (i / 4f)
-            if (abs(tickX - thumbCenterX) > h * 0.42f) {
-                drawCircle(
-                    color = if (tickX < thumbCenterX) activeTickColor else tickColor,
-                    radius = tickRadius,
-                    center = Offset(tickX, r),
-                )
-            }
-        }
-
-        val thumbRadius = (h * 0.34f) * thumbScale
-        drawCircle(
-            color = Color.White,
-            radius = thumbRadius,
-            center = Offset(thumbCenterX, r),
-        )
-    }
-}
-
-@Composable
-private fun VerticalLiquidCapsuleSlider(
-    progress: Float,
-    thumbScale: Float,
-    trackColor: Color,
-    fillColor: Color,
-    tickColor: Color,
-    activeTickColor: Color,
-    modifier: Modifier,
-) {
-    Canvas(modifier) {
-        val w = size.width
-        val r = w / 2f
-        val corner = CornerRadius(r)
-        val travel = (size.height - w).coerceAtLeast(0f)
-        val thumbCenterY = (size.height - r) - travel * progress.coerceIn(0f, 1f)
-        val fillTop = (thumbCenterY - r).coerceIn(0f, size.height - w)
-        val fillHeight = (size.height - fillTop).coerceIn(w, size.height)
-        val tickRadius = 2.2.dp.toPx()
-
-        drawRoundRect(trackColor, cornerRadius = corner)
-        drawRoundRect(
-            color = fillColor,
-            topLeft = Offset(0f, fillTop),
-            size = Size(w, fillHeight),
-            cornerRadius = corner,
-        )
-
-        for (i in 0..4) {
-            val tickY = (size.height - r) - travel * (i / 4f)
-            if (abs(tickY - thumbCenterY) > w * 0.42f) {
-                drawCircle(
-                    color = if (tickY > thumbCenterY) activeTickColor else tickColor,
-                    radius = tickRadius,
-                    center = Offset(r, tickY),
-                )
-            }
-        }
-
-        val thumbRadius = (w * 0.34f) * thumbScale
-        drawCircle(
-            color = Color.White,
-            radius = thumbRadius,
-            center = Offset(r, thumbCenterY),
-        )
-    }
-}
-
-@Composable
-private fun Dial(
-    level: Float,
-    palette: TilePalette,
-    capColor: Color,
-    thumbScale: Float,
-    modifier: Modifier,
-) {
-    Canvas(
-        modifier.drawWithCache {
-            val stroke = 6.dp.toPx()
-            val radius = size.minDimension / 2 - stroke
-            val start = Offset(size.width / 2 - radius, size.height / 2 - radius)
-            val bounds = Size(radius * 2, radius * 2)
-            val cap = Stroke(stroke, cap = StrokeCap.Round)
-            onDrawBehind {
-                if (radius > 0f) {
-                    val angle = Math.toRadians((135f + 270f * level).toDouble())
-                    val unit = Offset(cos(angle).toFloat(), sin(angle).toFloat())
-                    drawArc(palette.container, 135f, 270f, false, start, bounds, style = cap)
-                    drawArc(palette.accent, 135f, 270f * level, false, start, bounds, style = cap)
-                    drawCircle(capColor, radius * 0.68f * (0.98f + 0.04f * thumbScale), center)
-                    drawCircle(
-                        color = Color.White,
-                        radius = stroke * 0.42f * thumbScale,
-                        center = center + unit * radius,
-                    )
-                    drawLine(
-                        color = palette.accent,
-                        start = center + unit * (radius * 0.25f),
-                        end = center + unit * (radius * 0.52f),
-                        strokeWidth = stroke * 0.55f,
-                        cap = StrokeCap.Round,
-                    )
-                }
-            }
-        },
-    ) {}
+    is Action.AppVolume -> action.app
+    Action.MicMute -> "Mic mute"
+    is Action.Output -> audio?.outputs?.firstOrNull { it.id == action.device }?.name ?: "Audio output"
+    is Action.Command -> action.program.trim().substringAfterLast('\\').substringAfterLast('/')
+    is Action.Window -> "${action.operation.name} window"
+    is Action.Power -> "${action.operation.name} PC"
+    is Action.Sequence -> "${action.steps.size} ${if (action.steps.size == 1) "step" else "steps"}"
+    is Action.Delay -> "${action.ms} ms"
+    null -> null
 }

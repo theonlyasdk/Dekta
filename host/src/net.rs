@@ -10,7 +10,7 @@ use rustls::pki_types::{PrivateKeyDer, PrivatePkcs8KeyDer};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     fs,
     net::{IpAddr, Ipv4Addr, TcpListener as StdListener},
     path::{Path, PathBuf},
@@ -18,9 +18,10 @@ use std::{
         Arc, Mutex, MutexGuard,
         atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
     },
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use subtle::ConstantTimeEq;
+use tauri::{AppHandle, Emitter};
 use tokio::{
     net::{TcpListener, TcpStream},
     sync::{Notify, Semaphore, broadcast, mpsc, oneshot, watch},
@@ -93,6 +94,17 @@ struct Listener {
     fullname: String,
 }
 
+impl Listener {
+    fn update_mdns(&mut self, id: &str, port: u16) {
+        if let Some(service) = self.service.take() {
+            let _ = service.unregister(&self.fullname);
+            let _ = service.shutdown();
+        }
+        self.fullname = format!("{id}.{SERVICE}");
+        self.service = register_mdns(id, port);
+    }
+}
+
 impl Drop for Listener {
     fn drop(&mut self) {
         self.abort.abort();
@@ -107,9 +119,19 @@ impl Drop for Listener {
 pub struct DeviceView {
     id: String,
     name: String,
+    online: bool,
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CertStatus {
+    Valid,
+    Expiring,
+    Expired,
+    Invalid,
+}
+
+#[derive(Clone, Serialize)]
 pub struct View {
     pub port: u16,
     pub(crate) startup: bool,
@@ -119,6 +141,9 @@ pub struct View {
     ips: Vec<String>,
     connected: usize,
     fingerprint: String,
+    cert_status: CertStatus,
+    cert_expires: Option<String>,
+    cert_days_remaining: Option<i64>,
     devices: Vec<DeviceView>,
     candidate: Option<DeviceView>,
     pub error: Option<String>,
@@ -145,11 +170,17 @@ struct Snapshot {
     foreground: String,
 }
 
+struct Identity {
+    fingerprint: String,
+    tls: TlsAcceptor,
+    validity: Option<(i64, i64, String)>,
+}
+
 pub struct Host {
     config: Mutex<Config>,
     path: PathBuf,
-    fingerprint: String,
-    tls: TlsAcceptor,
+    app: Mutex<Option<AppHandle>>,
+    identity: Mutex<Identity>,
     paused: AtomicBool,
     pause_epoch: AtomicU64,
     startup: AtomicBool,
@@ -159,8 +190,10 @@ pub struct Host {
     snapshot: Mutex<Snapshot>,
     events: broadcast::Sender<Arc<Broadcast>>,
     permissions: watch::Sender<u64>,
+    active_devices: Mutex<HashMap<String, usize>>,
     pub listeners: AtomicUsize,
     pub wake: Notify,
+    pub media_wake: Notify,
     connections: Arc<Semaphore>,
 }
 
@@ -307,20 +340,13 @@ impl Host {
             save(&path, &config)?;
         }
         let der = hex::decode(&config.certificate)?;
-        let fingerprint = digest(&der);
-        let key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(hex::decode(&key_hex)?));
-        let tls = rustls::ServerConfig::builder_with_provider(Arc::new(
-            rustls::crypto::ring::default_provider(),
-        ))
-        .with_safe_default_protocol_versions()?
-        .with_no_client_auth()
-        .with_single_cert(vec![der.into()], key)?;
+        let identity = build_identity(&der, &key_hex)?;
         let port = config.port;
         let host = Arc::new(Self {
             config: Mutex::new(config),
             path,
-            fingerprint,
-            tls: TlsAcceptor::from(Arc::new(tls)),
+            app: Mutex::new(None),
+            identity: Mutex::new(identity),
             paused: AtomicBool::new(false),
             pause_epoch: AtomicU64::new(0),
             startup: AtomicBool::new(desktop::startup_enabled()),
@@ -330,8 +356,10 @@ impl Host {
             snapshot: Mutex::new(Snapshot::default()),
             events: broadcast::channel(64).0,
             permissions: watch::channel(0).0,
+            active_devices: Mutex::new(HashMap::new()),
             listeners: AtomicUsize::new(0),
             wake: Notify::new(),
+            media_wake: Notify::new(),
             connections: Arc::new(Semaphore::new(32)),
         });
         if let Ok(socket) = bind(port) {
@@ -341,23 +369,51 @@ impl Host {
         Ok(host)
     }
 
+    pub fn set_app(&self, app: AppHandle) {
+        *lock(&self.app) = Some(app);
+    }
+
+    pub fn emit_view(&self) {
+        let app = lock(&self.app).clone();
+        if let Some(app) = app {
+            let _ = app.emit("host-view", self.view());
+        }
+    }
+
+    pub fn regenerate_identity(self: &Arc<Self>) -> Result<()> {
+        let _guard = lock(&self.configure_lock);
+        let generated = rcgen::generate_simple_self_signed(vec!["dekta.local".into()])?;
+        let der = generated.cert.der().to_vec();
+        let key_hex = hex::encode(generated.signing_key.serialize_der());
+        let protected_key = protect_key(&key_hex)?;
+        let new_id = random_hex::<16>()?;
+        let new_identity = build_identity(&der, &key_hex)?;
+        let port = {
+            let mut config = lock(&self.config);
+            let mut next = config.clone();
+            next.id = new_id.clone();
+            next.certificate = hex::encode(&der);
+            next.key = protected_key;
+            next.devices.clear();
+            save(&self.path, &next)?;
+            *config = next;
+            config.port
+        };
+        *lock(&self.identity) = new_identity;
+        lock(&self.invitation).take();
+        self.permissions
+            .send_modify(|current| *current = current.wrapping_add(1));
+        if let Some(listener) = lock(&self.listener).as_mut() {
+            listener.update_mdns(&new_id, port);
+        }
+        self.emit_view();
+        Ok(())
+    }
+
     fn start_listener(self: &Arc<Self>, socket: StdListener, port: u16) -> Listener {
         let id = lock(&self.config).id.clone();
         let instance = format!("{id}.{SERVICE}");
-        let service = ServiceDaemon::new().ok().and_then(|daemon| {
-            let info = ServiceInfo::new(
-                SERVICE,
-                &id,
-                &format!("{id}.local."),
-                &[] as &[IpAddr],
-                port,
-                &[("id", id.as_str()), ("v", "1")][..],
-            )
-            .ok()?
-            .enable_addr_auto();
-            daemon.register(info).ok()?;
-            Some(daemon)
-        });
+        let service = register_mdns(&id, port);
         let host = self.clone();
         let abort = tauri::async_runtime::spawn(async move {
             let Ok(listener) = TcpListener::from_std(socket) else {
@@ -422,6 +478,7 @@ impl Host {
             *listener = Some(self.start_listener(socket, port));
             lock(&self.invitation).take();
         }
+        self.emit_view();
         Ok(())
     }
 
@@ -451,6 +508,7 @@ impl Host {
     }
 
     pub fn view(&self) -> View {
+        let active = lock(&self.active_devices).clone();
         let (port, close_to_tray, devices) = {
             let config = lock(&self.config);
             (
@@ -462,6 +520,7 @@ impl Host {
                     .map(|d| DeviceView {
                         id: d.id.clone(),
                         name: d.name.clone(),
+                        online: active.contains_key(&d.id),
                     })
                     .collect(),
             )
@@ -470,11 +529,24 @@ impl Host {
             .as_ref()
             .filter(|invite| invite.until > Instant::now())
             .and_then(|invite| {
-                invite.candidate.as_ref().map(|candidate| DeviceView {
-                    id: invite.id.clone(),
-                    name: candidate.name.clone(),
-                })
+                invite
+                    .candidate
+                    .as_ref()
+                    .filter(|candidate| !candidate.decision.is_closed())
+                    .map(|candidate| DeviceView {
+                        id: invite.id.clone(),
+                        name: candidate.name.clone(),
+                        online: false,
+                    })
             });
+        let (fingerprint, cert_status, cert_expires, cert_days_remaining) = {
+            let identity = lock(&self.identity);
+            let now = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX));
+            let (status, expires, days) = cert_status_at(identity.validity.as_ref(), now);
+            (identity.fingerprint.clone(), status, expires, days)
+        };
         View {
             port,
             devices,
@@ -485,7 +557,10 @@ impl Host {
             host_name: sysinfo::System::host_name().unwrap_or_else(|| "Windows PC".into()),
             ips: addresses().into_iter().map(|ip| ip.to_string()).collect(),
             connected: self.listeners.load(Ordering::Acquire),
-            fingerprint: self.fingerprint.clone(),
+            fingerprint,
+            cert_status,
+            cert_expires,
+            cert_days_remaining,
             error: lock(&self.listener)
                 .is_none()
                 .then(|| "Port unavailable".into()),
@@ -497,6 +572,7 @@ impl Host {
         ensure!(listener.is_some(), "Port unavailable");
         let id = random_hex::<16>()?;
         let token = random_hex::<32>()?;
+        let fingerprint = lock(&self.identity).fingerprint.clone();
         let config = lock(&self.config);
         ensure!(
             usb_port.is_none_or(|port| port == config.port),
@@ -510,11 +586,12 @@ impl Host {
             addresses: if usb_only { Vec::new() } else { addresses() },
             transport: usb_only.then_some("usb"),
             port: config.port,
-            fingerprint: &self.fingerprint,
+            fingerprint: &fingerprint,
             device_id: &id,
             token: &token,
         })?;
         drop(config);
+        drop(listener);
         *lock(&self.invitation) = Some(Invitation {
             id,
             token,
@@ -522,6 +599,7 @@ impl Host {
             until: Instant::now() + PAIRING_LIFETIME,
             candidate: None,
         });
+        self.emit_view();
         Ok(pairing)
     }
 
@@ -547,6 +625,8 @@ impl Host {
         if let Some(candidate) = invitation.take().and_then(|item| item.candidate) {
             let _ = candidate.decision.send(allow);
         }
+        drop(invitation);
+        self.emit_view();
         Ok(())
     }
 
@@ -564,7 +644,9 @@ impl Host {
                 .context("Device unavailable")?
                 .name = name.into();
             Ok(())
-        })
+        })?;
+        self.emit_view();
+        Ok(())
     }
 
     pub fn revoke(&self, id: &str) -> Result<()> {
@@ -574,6 +656,7 @@ impl Host {
         })?;
         self.permissions
             .send_modify(|current| *current = current.wrapping_add(1));
+        self.emit_view();
         Ok(())
     }
 
@@ -587,8 +670,10 @@ impl Host {
         let _ = self
             .events
             .send(Broadcast::new(Event::State(snapshot.audio.clone())));
+        drop(snapshot);
         self.permissions
             .send_modify(|current| *current = current.wrapping_add(1));
+        self.emit_view();
         paused
     }
 
@@ -667,16 +752,29 @@ impl Host {
         {
             return None;
         }
+        let until = current.until;
         let (decision, response) = oneshot::channel();
         current.candidate = Some(Candidate { name, decision });
-        Some((response, current.until))
+        drop(invitation);
+        self.emit_view();
+        Some((response, until))
+    }
+
+    fn clear_candidate(&self, id: &str) {
+        let mut invitation = lock(&self.invitation);
+        if invitation.as_ref().is_some_and(|item| item.id == id) {
+            invitation.take();
+            drop(invitation);
+            self.emit_view();
+        }
     }
 
     async fn connect(self: Arc<Self>, stream: TcpStream) -> Result<()> {
         let loopback = stream.peer_addr()?.ip().is_loopback();
         stream.set_nodelay(true)?;
+        let tls_acceptor = lock(&self.identity).tls.clone();
         let mut socket: Socket = time::timeout(HANDSHAKE_LIMIT, async {
-            let tls = self.tls.accept(stream).await?;
+            let tls = tls_acceptor.accept(stream).await?;
             let config = WebSocketConfig::default()
                 .max_message_size(Some(wire::MAX_MESSAGE))
                 .max_frame_size(Some(wire::MAX_MESSAGE));
@@ -738,7 +836,10 @@ impl Host {
                         Some(Ok(Message::Ping(_) | Message::Pong(_))) => {
                             time::timeout(Duration::from_secs(3), socket.flush()).await??;
                         }
-                        _ => return Ok(()),
+                        _ => {
+                            self.clear_candidate(&device_id);
+                            return Ok(());
+                        }
                     },
                 }
             };
@@ -747,7 +848,10 @@ impl Host {
                 Ok(Ok(false)) => {
                     return deny(&mut socket, "pairing_denied", "Pairing denied").await;
                 }
-                _ => return deny(&mut socket, "pairing_expired", "Pairing expired").await,
+                _ => {
+                    self.clear_candidate(&device_id);
+                    return deny(&mut socket, "pairing_expired", "Pairing expired").await;
+                }
             }
         }
         let mut permissions = self.permissions.subscribe();
@@ -757,7 +861,7 @@ impl Host {
         let host_id = lock(&self.config).id.clone();
         let mut events = self.events.subscribe();
         let live = Arc::new(AtomicBool::new(true));
-        let _session = Active::new(self.clone(), live.clone());
+        let _session = Active::new(self.clone(), live.clone(), device_id.clone());
         send(&mut socket, Event::Welcome { host_id }).await?;
         for event in self.snapshot() {
             send(&mut socket, event).await?;
@@ -827,6 +931,7 @@ impl Host {
                     let (id, action, acknowledge) = match message {
                         Request::RequestState => {
                             self.wake.notify_one();
+                            self.media_wake.notify_one();
                             for event in self.snapshot() { send(&mut socket, event).await?; }
                             continue;
                         }
@@ -907,10 +1012,11 @@ impl Host {
                 let live = live.clone();
                 tokio::task::spawn_blocking(move || {
                     host.can_act(&device, &live, pause_epoch)?;
-                    desktop::run(action).map_err(|_| ("action_failed", "Action failed"))
+                    desktop::run(action)
+                        .map_err(|err| ("action_failed", sanitize_action_error(&err)))
                 })
                 .await
-                .unwrap_or(Err(("action_failed", "Action failed")))
+                .unwrap_or_else(|_| Err(("action_failed", "Action failed".into())))
             };
             if let Err((code, message)) = result {
                 let _ = feedback.try_send(error(code, message, Some(id)));
@@ -928,13 +1034,13 @@ impl Host {
         device: &str,
         live: &AtomicBool,
         pause_epoch: u64,
-    ) -> std::result::Result<(), (&'static str, &'static str)> {
+    ) -> std::result::Result<(), (&'static str, String)> {
         if !live.load(Ordering::Acquire) || !self.registered(device, None) {
-            Err(("revoked", "Device disconnected"))
+            Err(("revoked", "Device disconnected".into()))
         } else if self.paused.load(Ordering::Acquire)
             || self.pause_epoch.load(Ordering::Acquire) != pause_epoch
         {
-            Err(("paused", "Host paused"))
+            Err(("paused", "Host paused".into()))
         } else {
             Ok(())
         }
@@ -944,22 +1050,262 @@ impl Host {
 struct Active {
     host: Arc<Host>,
     live: Arc<AtomicBool>,
+    device_id: String,
 }
 
 impl Active {
-    fn new(host: Arc<Host>, live: Arc<AtomicBool>) -> Self {
+    fn new(host: Arc<Host>, live: Arc<AtomicBool>, device_id: String) -> Self {
+        {
+            let mut active = lock(&host.active_devices);
+            *active.entry(device_id.clone()).or_default() += 1;
+        }
         host.listeners.fetch_add(1, Ordering::AcqRel);
         host.wake.notify_one();
-        Self { host, live }
+        host.media_wake.notify_one();
+        host.emit_view();
+        Self {
+            host,
+            live,
+            device_id,
+        }
     }
 }
 
 impl Drop for Active {
     fn drop(&mut self) {
         self.live.store(false, Ordering::Release);
+        {
+            let mut active = lock(&self.host.active_devices);
+            if let Some(count) = active.get_mut(&self.device_id) {
+                *count = count.saturating_sub(1);
+                if *count == 0 {
+                    active.remove(&self.device_id);
+                }
+            }
+        }
         self.host.listeners.fetch_sub(1, Ordering::AcqRel);
         self.host.wake.notify_one();
+        self.host.media_wake.notify_one();
+        self.host.emit_view();
     }
+}
+
+fn register_mdns(id: &str, port: u16) -> Option<ServiceDaemon> {
+    ServiceDaemon::new().ok().and_then(|daemon| {
+        let info = ServiceInfo::new(
+            SERVICE,
+            id,
+            &format!("{id}.local."),
+            &[] as &[IpAddr],
+            port,
+            &[("id", id), ("v", "1")][..],
+        )
+        .ok()?
+        .enable_addr_auto();
+        daemon.register(info).ok()?;
+        Some(daemon)
+    })
+}
+
+fn build_identity(der: &[u8], key_hex: &str) -> Result<Identity> {
+    let fingerprint = digest(der);
+    let key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(hex::decode(key_hex)?));
+    let tls = rustls::ServerConfig::builder_with_provider(Arc::new(
+        rustls::crypto::ring::default_provider(),
+    ))
+    .with_safe_default_protocol_versions()?
+    .with_no_client_auth()
+    .with_single_cert(vec![der.to_vec().into()], key)?;
+    Ok(Identity {
+        fingerprint,
+        tls: TlsAcceptor::from(Arc::new(tls)),
+        validity: parse_cert_validity(der),
+    })
+}
+
+fn sanitize_action_error(err: &anyhow::Error) -> String {
+    let raw = err.to_string();
+    let mut clean = String::with_capacity(raw.len().min(120));
+    let mut last_space = true;
+    for ch in raw.chars() {
+        let mapped = if ch.is_control() { ' ' } else { ch };
+        if mapped.is_whitespace() {
+            if !last_space {
+                clean.push(' ');
+                last_space = true;
+            }
+        } else {
+            clean.push(mapped);
+            last_space = false;
+        }
+    }
+    let trimmed = clean.trim();
+    let stripped = trimmed
+        .rsplit_once(" (os error ")
+        .map(|(head, _)| head.trim())
+        .unwrap_or(trimmed);
+    if stripped.is_empty() || stripped.contains(":\\") || stripped.starts_with("\\\\") {
+        return "Action failed".into();
+    }
+    if stripped.chars().count() > 120 {
+        let mut truncated: String = stripped.chars().take(119).collect();
+        while truncated.ends_with(' ') {
+            truncated.pop();
+        }
+        truncated.push('…');
+        truncated
+    } else {
+        stripped.to_owned()
+    }
+}
+
+fn read_tlv(input: &[u8]) -> Option<(u8, &[u8], &[u8])> {
+    let (&tag, rest) = input.split_first()?;
+    if tag & 0x1F == 0x1F {
+        return None;
+    }
+    let (&len_byte, mut rest) = rest.split_first()?;
+    let len = if len_byte < 0x80 {
+        len_byte as usize
+    } else {
+        let count = (len_byte & 0x7F) as usize;
+        if count == 0 || count > 4 || rest.len() < count {
+            return None;
+        }
+        let mut len = 0usize;
+        for &b in &rest[..count] {
+            len = (len << 8) | (b as usize);
+        }
+        rest = &rest[count..];
+        len
+    };
+    if rest.len() < len {
+        return None;
+    }
+    let (value, tail) = rest.split_at(len);
+    Some((tag, value, tail))
+}
+
+fn days_in_month(year: i64, month: i64) -> i64 {
+    match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 => {
+            let leap = (year % 4 == 0 && year % 100 != 0) || year % 400 == 0;
+            if leap { 29 } else { 28 }
+        }
+        _ => 0,
+    }
+}
+
+fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
+    let y = y - if m <= 2 { 1 } else { 0 };
+    let era = y.div_euclid(400);
+    let yoe = y.rem_euclid(400);
+    let doy = (153 * (m + if m > 2 { -3 } else { 9 }) + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe - 719_468
+}
+
+fn parse_digits(bytes: &[u8]) -> Option<i64> {
+    let text = std::str::from_utf8(bytes).ok()?;
+    if !text.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    text.parse().ok()
+}
+
+fn parse_der_time(tag: u8, bytes: &[u8]) -> Option<(i64, String)> {
+    let (year, rest) = match tag {
+        0x17 if bytes.len() == 13 && bytes[12] == b'Z' => {
+            let yy = parse_digits(&bytes[..2])?;
+            let year = if yy >= 50 { 1900 + yy } else { 2000 + yy };
+            (year, &bytes[2..12])
+        }
+        0x18 if bytes.len() == 15 && bytes[14] == b'Z' => {
+            (parse_digits(&bytes[..4])?, &bytes[4..14])
+        }
+        _ => return None,
+    };
+    let month = parse_digits(&rest[0..2])?;
+    let day = parse_digits(&rest[2..4])?;
+    let hour = parse_digits(&rest[4..6])?;
+    let minute = parse_digits(&rest[6..8])?;
+    let second = parse_digits(&rest[8..10])?;
+    if !(1..=12).contains(&month)
+        || !(1..=days_in_month(year, month)).contains(&day)
+        || !(0..=23).contains(&hour)
+        || !(0..=59).contains(&minute)
+        || !(0..=60).contains(&second)
+    {
+        return None;
+    }
+    let secs = days_from_civil(year, month, day) * 86_400
+        + hour * 3_600
+        + minute * 60
+        + second.min(59);
+    Some((secs, format!("{year:04}-{month:02}-{day:02}")))
+}
+
+fn parse_cert_validity(der: &[u8]) -> Option<(i64, i64, String)> {
+    let (tag, cert_seq, _) = read_tlv(der)?;
+    if tag != 0x30 {
+        return None;
+    }
+    let (tag, mut tbs, _) = read_tlv(cert_seq)?;
+    if tag != 0x30 {
+        return None;
+    }
+    let (first_tag, _, rest) = read_tlv(tbs)?;
+    tbs = if first_tag == 0xA0 {
+        // Explicit [0] version present; next field is serialNumber.
+        let (serial_tag, _, rest) = read_tlv(rest)?;
+        if serial_tag != 0x02 {
+            return None;
+        }
+        rest
+    } else if first_tag == 0x02 {
+        rest
+    } else {
+        return None;
+    };
+    // Skip signature AlgorithmIdentifier and issuer Name.
+    let (sig_tag, _, tbs) = read_tlv(tbs)?;
+    if sig_tag != 0x30 {
+        return None;
+    }
+    let (issuer_tag, _, tbs) = read_tlv(tbs)?;
+    if issuer_tag != 0x30 {
+        return None;
+    }
+    let (val_tag, validity, _) = read_tlv(tbs)?;
+    if val_tag != 0x30 {
+        return None;
+    }
+    let (nb_tag, nb_bytes, validity) = read_tlv(validity)?;
+    let (na_tag, na_bytes, _) = read_tlv(validity)?;
+    let (not_before, _) = parse_der_time(nb_tag, nb_bytes)?;
+    let (not_after, expires) = parse_der_time(na_tag, na_bytes)?;
+    Some((not_before, not_after, expires))
+}
+
+fn cert_status_at(
+    validity: Option<&(i64, i64, String)>,
+    now: i64,
+) -> (CertStatus, Option<String>, Option<i64>) {
+    let Some((not_before, not_after, expires)) = validity else {
+        return (CertStatus::Invalid, None, None);
+    };
+    let remaining_secs = not_after.saturating_sub(now);
+    let days = remaining_secs.div_euclid(86_400);
+    let status = if now < *not_before || now >= *not_after {
+        CertStatus::Expired
+    } else if remaining_secs <= 30 * 86_400 {
+        CertStatus::Expiring
+    } else {
+        CertStatus::Valid
+    };
+    (status, Some(expires.clone()), Some(days))
 }
 
 fn bind(port: u16) -> Result<StdListener> {
@@ -975,8 +1321,12 @@ fn hex_id(value: &str, len: usize) -> bool {
             .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
 }
 
-fn error(code: &'static str, message: &'static str, id: Option<String>) -> Event {
-    Event::Error { code, message, id }
+fn error(code: &'static str, message: impl Into<String>, id: Option<String>) -> Event {
+    Event::Error {
+        code,
+        message: message.into(),
+        id,
+    }
 }
 
 async fn send(socket: &mut Socket, event: Event) -> Result<()> {
@@ -1143,7 +1493,7 @@ mod tests {
             let fingerprint = digest(&hex::decode(&legacy.certificate)?);
 
             let host = Host::open(dir.clone())?;
-            assert_eq!(host.fingerprint, fingerprint);
+            assert_eq!(lock(&host.identity).fingerprint, fingerprint);
             let probe = bind(0)?;
             let port = probe.local_addr()?.port();
             drop(probe);
@@ -1160,7 +1510,7 @@ mod tests {
 
             drop(host);
             let reopened = Host::open(dir.clone())?;
-            assert_eq!(reopened.fingerprint, fingerprint);
+            assert_eq!(lock(&reopened.identity).fingerprint, fingerprint);
             assert_eq!(lock(&reopened.config).id, legacy.id);
             assert_eq!(lock(&reopened.config).key, stored.key);
             drop(reopened);
@@ -1168,5 +1518,107 @@ mod tests {
             fs::remove_dir(dir)?;
             Ok(())
         })
+    }
+
+    #[test]
+    fn tracks_online_status_preserves_action_errors_and_regenerates_identity() -> Result<()> {
+        tauri::async_runtime::block_on(async {
+            let dir = std::env::temp_dir().join(format!("dekta-test-polish-{}", random_hex::<12>()?));
+            let host = Host::open(dir.clone())?;
+            let probe = bind(0)?;
+            let port = probe.local_addr()?.port();
+            drop(probe);
+            host.configure(port, host.view().startup, host.view().close_to_tray)?;
+
+            let initial_view = host.view();
+            assert_eq!(initial_view.cert_status, CertStatus::Valid);
+            assert_eq!(initial_view.cert_expires.as_deref(), Some("4096-01-01"));
+
+            let certificate = hex::decode(&lock(&host.config).certificate)?;
+            let qr: Value = serde_json::from_str(&host.new_pairing(None)?)?;
+            let id = qr["device_id"].as_str().context("device ID")?.to_owned();
+            let hello = json!({"v":1, "type":"hello", "device_id": id, "token":qr["token"], "name":"Pixel"});
+            let mut paired = phone(port, Some(certificate.clone())).await?;
+            request(&mut paired, hello).await?;
+            receive(&mut paired, "pairing_pending").await?;
+            host.decide(&id, true)?;
+            receive(&mut paired, "welcome").await?;
+
+            // Wait briefly for Active registration if needed, then verify per-device online status.
+            let online_view = host.view();
+            assert_eq!(online_view.connected, 1);
+            assert_eq!(online_view.devices.len(), 1);
+            assert!(online_view.devices[0].online);
+
+            // Verify actionable error message from desktop::run is preserved.
+            request(
+                &mut paired,
+                json!({
+                    "v":1,
+                    "type":"press",
+                    "id":"err1",
+                    "action":{"kind":"app_volume","app":"definitely-not-running-app.exe","operation":"mute"}
+                }),
+            )
+            .await?;
+            request(&mut paired, json!({"v":1, "type":"release", "id":"err1"})).await?;
+            let err = receive(&mut paired, "error").await?;
+            assert_eq!(err["code"], "action_failed");
+            assert_eq!(err["id"], "err1");
+            assert_ne!(err["message"], "Action failed");
+            assert!(
+                err["message"].as_str().is_some_and(|m| !m.is_empty()),
+                "expected descriptive action error, got {err}"
+            );
+
+            // Regenerating identity clears devices, rotates fingerprint/host_id, and revokes live phone.
+            let old_fp = online_view.fingerprint;
+            host.regenerate_identity()?;
+            assert_eq!(receive(&mut paired, "error").await?["code"], "revoked");
+            let after = host.view();
+            assert_ne!(after.fingerprint, old_fp);
+            assert!(after.devices.is_empty());
+            assert_eq!(after.cert_status, CertStatus::Valid);
+
+            lock(&host.listener).take();
+            fs::remove_file(dir.join("host.json"))?;
+            fs::remove_dir(dir)?;
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn parses_certificate_validity_states_and_sanitizes_errors() -> Result<()> {
+        let mut expired_params = rcgen::CertificateParams::new(vec!["dekta.local".into()])?;
+        expired_params.not_before = rcgen::date_time_ymd(2020, 1, 1);
+        expired_params.not_after = rcgen::date_time_ymd(2025, 1, 1);
+        let key = rcgen::KeyPair::generate()?;
+        let expired_cert = expired_params.self_signed(&key)?;
+        let parsed = parse_cert_validity(expired_cert.der());
+        assert!(parsed.is_some());
+        let now_2026 = days_from_civil(2026, 12, 6) * 86_400;
+        let (status, expires, days) = cert_status_at(parsed.as_ref(), now_2026);
+        assert_eq!(status, CertStatus::Expired);
+        assert_eq!(expires.as_deref(), Some("2025-01-01"));
+        assert!(days.unwrap_or(0) < 0);
+
+        let now_2024_dec_20 = days_from_civil(2024, 12, 20) * 86_400;
+        let (expiring_status, _, exp_days) = cert_status_at(parsed.as_ref(), now_2024_dec_20);
+        assert_eq!(expiring_status, CertStatus::Expiring);
+        assert_eq!(exp_days, Some(12));
+
+        assert_eq!(
+            sanitize_action_error(&anyhow::anyhow!("No active\n\taudio   session (os error 2)")),
+            "No active audio session"
+        );
+        assert_eq!(
+            sanitize_action_error(&anyhow::anyhow!("C:\\Users\\Alice\\secret.exe failed")),
+            "Action failed"
+        );
+        assert_eq!(
+            sanitize_action_error(&anyhow::anyhow!("   \n\t ")),
+            "Action failed"
+        );
+        Ok(())
     }
 }

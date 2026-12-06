@@ -1,0 +1,11 @@
+{
+  "name": "dekta-host-ui",
+  "private": true,
+  "scripts": {
+    "build:ui": "tsc -p tsconfig.json",
+    "check:ui": "tsc -p tsconfig.json --noEmit"
+  },
+  "devDependencies": {
+    "typescript": "^5.7.3"
+  }
+}

@@ -1,5 +1,6 @@
 host/target/
 host/gen/
+host/node_modules/
 android/.gradle/
 android/.kotlin/
 android/.idea/

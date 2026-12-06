@@ -25,6 +25,7 @@ import kotlinx.coroutines.withContext
 private val Context.store by preferencesDataStore("dekta")
 private val deckKey = stringPreferencesKey("local_deck")
 private const val MAX_IMPORT = 6 * 1024 * 1024
+private const val DISCONNECT_GRACE_MS = 12_000L
 
 class DeckViewModel(application: Application) : AndroidViewModel(application) {
     private val context = application
@@ -36,6 +37,8 @@ class DeckViewModel(application: Application) : AndroidViewModel(application) {
     private val pendingToggles = mutableMapOf<String, Triple<String, Boolean, Long>>()
     private val writes = Channel<LocalDeck>(Channel.CONFLATED)
     private var client: Job? = null
+    private var disconnectJob: Job? = null
+    private var activeHostId: String? = null
     private var candidate: Pairing? = null
     private var visible = false
 
@@ -81,15 +84,31 @@ class DeckViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun resumed(active: Boolean) {
-        if (visible == active) {
-            if (active) {
+        if (active) {
+            disconnectJob?.cancel()
+            disconnectJob = null
+            if (visible) {
                 if (connection.link.value.status == LinkStatus.Online) connection.requestState()
                 else if (client?.isActive == true) connection.reconnectSoon()
+                return
+            }
+            visible = true
+            if (client?.isActive == true) {
+                if (connection.link.value.status == LinkStatus.Online) connection.requestState()
+                else connection.reconnectSoon()
+            } else {
+                restart()
             }
             return
         }
-        visible = active
-        restart()
+        if (!visible) return
+        visible = false
+        if (disconnectJob?.isActive != true) {
+            disconnectJob = viewModelScope.launch {
+                kotlinx.coroutines.delay(DISCONNECT_GRACE_MS)
+                if (!visible) restart()
+            }
+        }
     }
 
     fun retry() = restart()
@@ -109,18 +128,58 @@ class DeckViewModel(application: Application) : AndroidViewModel(application) {
         return true
     }
 
-    fun forget() {
+    fun selectHost(hostId: String) {
+        val target = _deck.value?.hosts?.firstOrNull { it.pairing.hostId == hostId }?.pairing ?: return
+        if (candidate == null && _deck.value?.pairing?.hostId == hostId) return
         candidate = null
-        mutate { it.copy(pairing = null) }
+        clearNotice()
+        mutate { it.copy(pairing = target) }
         restart()
     }
 
+    fun renameHost(hostId: String, name: String) {
+        val trimmed = name.trim().take(32)
+        mutate { local ->
+            local.copy(hosts = local.hosts.map { if (it.pairing.hostId == hostId) it.copy(name = trimmed) else it })
+        }
+    }
+
+    fun forgetHost(hostId: String) {
+        val wasActive = _deck.value?.pairing?.hostId == hostId
+        if (wasActive) candidate = null
+        mutate { local ->
+            val remaining = local.hosts.filterNot { it.pairing.hostId == hostId }
+            val nextPairing = if (local.pairing?.hostId == hostId) remaining.firstOrNull()?.pairing else local.pairing
+            local.copy(pairing = nextPairing, hosts = remaining)
+        }
+        if (wasActive) restart()
+    }
+
+    fun forget() {
+        val activeId = _deck.value?.pairing?.hostId
+        if (activeId != null) {
+            forgetHost(activeId)
+        } else {
+            candidate = null
+            mutate { it.copy(pairing = null) }
+            restart()
+        }
+    }
+
     private fun restart() {
+        disconnectJob?.cancel()
+        disconnectJob = null
         val previous = client
         previous?.cancel()
-        connection.reset()
         val target = candidate ?: _deck.value?.pairing
-        if (!visible || target == null) { client = null; return }
+        val sameHost = target != null && target.hostId == activeHostId
+        connection.reset(clearHistory = !sameHost)
+        if (!visible || target == null) {
+            if (target == null) activeHostId = null
+            client = null
+            return
+        }
+        activeHostId = target.hostId
         if (!target.usbOnly && Build.VERSION.SDK_INT >= 37 &&
             ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_LOCAL_NETWORK) != PackageManager.PERMISSION_GRANTED
         ) {
@@ -134,7 +193,16 @@ class DeckViewModel(application: Application) : AndroidViewModel(application) {
             val problem = connection.run(target, pairing) { updated ->
                 if (candidate == target || _deck.value?.pairing?.deviceId == target.deviceId) {
                     candidate = null
-                    mutate { it.copy(pairing = updated) }
+                    mutate { local ->
+                        val existingIndex = local.hosts.indexOfFirst { it.pairing.hostId == updated.hostId }
+                        val updatedHosts = if (existingIndex >= 0) {
+                            local.hosts.mapIndexed { i, h -> if (i == existingIndex) h.copy(pairing = updated) else h }
+                        } else {
+                            val label = updated.addresses.firstOrNull() ?: "PC ${local.hosts.size + 1}"
+                            local.hosts + SavedHost(pairing = updated, name = label)
+                        }
+                        local.copy(pairing = updated, hosts = updatedHosts)
+                    }
                 }
             }
             if (problem != null && candidate == target) candidate = null

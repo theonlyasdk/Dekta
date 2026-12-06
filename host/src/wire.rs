@@ -27,6 +27,7 @@ pub struct Inbound {
 }
 
 #[derive(Deserialize)]
+#[allow(clippy::enum_variant_names)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Request {
     Hello {
@@ -215,6 +216,16 @@ pub struct AppAudio {
 }
 
 #[derive(Clone, Default, PartialEq, Serialize)]
+pub struct DiskInfo {
+    pub mount: String,
+    pub name: String,
+    pub free_bytes: u64,
+    pub total_bytes: u64,
+    pub kind: String,
+    pub file_system: String,
+}
+
+#[derive(Clone, Default, PartialEq, Serialize)]
 pub struct Stats {
     pub cpu: Option<f32>,
     pub ram: Option<f32>,
@@ -229,6 +240,12 @@ pub struct Stats {
     pub uptime_secs: u64,
     pub session_rx_bytes: u64,
     pub session_tx_bytes: u64,
+    pub cpu_cores: u32,
+    pub cpu_brand: String,
+    pub swap_used_bytes: u64,
+    pub swap_total_bytes: u64,
+    pub gpu_engine: String,
+    pub disks: Vec<DiskInfo>,
 }
 
 #[derive(Clone, Default, PartialEq, Serialize)]
@@ -257,7 +274,7 @@ pub enum Event {
     },
     Error {
         code: &'static str,
-        message: &'static str,
+        message: String,
         #[serde(skip_serializing_if = "Option::is_none")]
         id: Option<String>,
     },
@@ -285,4 +302,227 @@ pub fn valid_id(id: &str) -> bool {
         && id
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hotkey_bounds() {
+        assert!(!Action::Hotkey { keys: vec![] }.validate(false));
+        assert!(Action::Hotkey { keys: vec![1, 254] }.validate(false));
+        assert!(Action::Hotkey { keys: vec![65; 8] }.validate(false));
+        assert!(!Action::Hotkey { keys: vec![65; 9] }.validate(false));
+        assert!(!Action::Hotkey { keys: vec![0] }.validate(false));
+        assert!(!Action::Hotkey { keys: vec![255] }.validate(false));
+    }
+
+    #[test]
+    fn text_utf16_and_nul_limits() {
+        assert!(Action::Text {
+            text: "a".repeat(2048)
+        }
+        .validate(false));
+        assert!(!Action::Text {
+            text: "a".repeat(2049)
+        }
+        .validate(false));
+        // Each U+1F600 emoji is 2 UTF-16 code units.
+        assert!(Action::Text {
+            text: "😀".repeat(1024)
+        }
+        .validate(false));
+        assert!(!Action::Text {
+            text: "😀".repeat(1025)
+        }
+        .validate(false));
+        assert!(!Action::Text {
+            text: "hi\0there".into()
+        }
+        .validate(false));
+    }
+
+    #[test]
+    fn launch_and_output_validation() {
+        assert!(!Action::Launch {
+            target: "   ".into()
+        }
+        .validate(false));
+        assert!(!Action::Launch {
+            target: "app\0.exe".into()
+        }
+        .validate(false));
+        assert!(!Action::Launch {
+            target: "a".repeat(2049)
+        }
+        .validate(false));
+        assert!(Action::Launch {
+            target: "notepad.exe".into()
+        }
+        .validate(false));
+
+        assert!(!Action::Output {
+            device: "".into()
+        }
+        .validate(false));
+        assert!(!Action::Output {
+            device: "d".repeat(513)
+        }
+        .validate(false));
+        assert!(Action::Output {
+            device: "Speakers".into()
+        }
+        .validate(false));
+    }
+
+    #[test]
+    fn app_volume_rejects_path_separators_and_bad_levels() {
+        assert!(Action::AppVolume {
+            app: "spotify.exe".into(),
+            operation: VolumeOp::Set,
+            value: Some(0.5),
+        }
+        .validate(false));
+        assert!(!Action::AppVolume {
+            app: "dir/spotify.exe".into(),
+            operation: VolumeOp::Set,
+            value: Some(0.5),
+        }
+        .validate(false));
+        assert!(!Action::AppVolume {
+            app: r"dir\spotify.exe".into(),
+            operation: VolumeOp::Set,
+            value: Some(0.5),
+        }
+        .validate(false));
+        assert!(!Action::AppVolume {
+            app: "spotify.exe".into(),
+            operation: VolumeOp::Set,
+            value: Some(1.1),
+        }
+        .validate(false));
+        assert!(!Action::AppVolume {
+            app: "spotify.exe".into(),
+            operation: VolumeOp::Set,
+            value: Some(f32::NAN),
+        }
+        .validate(false));
+        assert!(!Action::AppVolume {
+            app: "a".repeat(261),
+            operation: VolumeOp::Mute,
+            value: None,
+        }
+        .validate(false));
+    }
+
+    #[test]
+    fn volume_and_slider_validation() {
+        assert!(Action::Volume {
+            operation: VolumeOp::Set,
+            value: Some(0.0),
+        }
+        .validate(false));
+        assert!(Action::Volume {
+            operation: VolumeOp::Set,
+            value: Some(1.0),
+        }
+        .validate(false));
+        assert!(!Action::Volume {
+            operation: VolumeOp::Set,
+            value: Some(-0.01),
+        }
+        .validate(false));
+
+        let mut set_vol = Action::Volume {
+            operation: VolumeOp::Set,
+            value: None,
+        };
+        assert!(set_vol.slider(0.75));
+        assert!(!set_vol.slider(1.5));
+
+        let mut mute = Action::MicMute;
+        assert!(!mute.slider(0.5));
+    }
+
+    #[test]
+    fn command_validation() {
+        assert!(Action::Command {
+            program: "cmd".into(),
+            args: vec!["/c".into(), "echo".into()],
+        }
+        .validate(false));
+        assert!(!Action::Command {
+            program: "  ".into(),
+            args: vec![],
+        }
+        .validate(false));
+        assert!(!Action::Command {
+            program: "cmd".into(),
+            args: vec!["arg".into(); 33],
+        }
+        .validate(false));
+        assert!(!Action::Command {
+            program: "cmd".into(),
+            args: vec!["bad\0arg".into()],
+        }
+        .validate(false));
+        assert!(!Action::Command {
+            program: "cmd".into(),
+            args: vec!["x".repeat(2049)],
+        }
+        .validate(false));
+    }
+
+    #[test]
+    fn sequence_and_delay_validation() {
+        // Delay is only valid inside a sequence and capped at 10_000ms per step.
+        assert!(!Action::Delay { ms: 100 }.validate(false));
+        assert!(Action::Delay { ms: 10_000 }.validate(true));
+        assert!(!Action::Delay { ms: 10_001 }.validate(true));
+
+        // Empty and oversized sequences are rejected.
+        assert!(!Action::Sequence { steps: vec![] }.validate(false));
+        assert!(!Action::Sequence {
+            steps: vec![Action::MicMute; 33],
+        }
+        .validate(false));
+
+        // Nested sequences are rejected.
+        assert!(!Action::Sequence {
+            steps: vec![Action::Sequence {
+                steps: vec![Action::MicMute],
+            }],
+        }
+        .validate(false));
+
+        // Total delay cap is 30_000ms.
+        assert!(Action::Sequence {
+            steps: vec![
+                Action::Delay { ms: 10_000 },
+                Action::Delay { ms: 10_000 },
+                Action::Delay { ms: 10_000 },
+            ],
+        }
+        .validate(false));
+        assert!(!Action::Sequence {
+            steps: vec![
+                Action::Delay { ms: 10_000 },
+                Action::Delay { ms: 10_000 },
+                Action::Delay { ms: 10_000 },
+                Action::Delay { ms: 1 },
+            ],
+        }
+        .validate(false));
+    }
+
+    #[test]
+    fn valid_id_checks() {
+        assert!(valid_id("tile_1-abc"));
+        assert!(valid_id(&"a".repeat(64)));
+        assert!(!valid_id(""));
+        assert!(!valid_id(&"a".repeat(65)));
+        assert!(!valid_id("bad id"));
+        assert!(!valid_id("bad/id"));
+    }
 }

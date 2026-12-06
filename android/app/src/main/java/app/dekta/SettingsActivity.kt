@@ -144,7 +144,9 @@ private fun SettingsScreen(
 ) {
     var selected by rememberSaveable { mutableStateOf(SettingsTab.General) }
     var confirmImport by rememberSaveable { mutableStateOf(false) }
-    var confirmForget by rememberSaveable { mutableStateOf(false) }
+    var forgetHostId by rememberSaveable { mutableStateOf<String?>(null) }
+    var renameHostId by rememberSaveable { mutableStateOf<String?>(null) }
+    var renameText by rememberSaveable { mutableStateOf("") }
     val export = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { it?.let(model::exportTo) }
     val import = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { it?.let(model::importFrom) }
     val motion = rememberMotionEnabled()
@@ -204,7 +206,8 @@ private fun SettingsScreen(
                             selected = selected == tab,
                             onClick = {
                                 selected = tab
-                                confirmForget = false
+                                forgetHostId = null
+                                renameHostId = null
                                 confirmImport = false
                             },
                             icon = { Icon(tab.glyph, null) },
@@ -757,12 +760,65 @@ private fun SettingsScreen(
                                                         label = "Forget PC",
                                                         icon = Icons.Rounded.LinkOff,
                                                         destructive = true,
-                                                        onClick = { confirmForget = true },
+                                                        onClick = { forgetHostId = deck.pairing.hostId },
                                                     ),
                                                 )
                                             }
                                         },
                                     )
+                                }
+                                if (deck.hosts.isNotEmpty()) {
+                                    SettingsGroup("Saved PCs") {
+                                        Column(
+                                            modifier = Modifier.padding(16.dp),
+                                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                                        ) {
+                                            deck.hosts.forEach { host ->
+                                                val active = host.pairing.hostId == deck.pairing?.hostId
+                                                val subtitle = if (host.pairing.usbOnly) "USB" else host.pairing.addresses.firstOrNull() ?: "LAN"
+                                                Surface(
+                                                    onClick = { if (!active) model.selectHost(host.pairing.hostId) },
+                                                    shape = MaterialTheme.shapes.medium,
+                                                    color = if (active) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh,
+                                                    contentColor = if (active) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurface,
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                ) {
+                                                    Row(
+                                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                                    ) {
+                                                        Icon(Icons.Rounded.Computer, null)
+                                                        Column(modifier = Modifier.weight(1f)) {
+                                                            Text(
+                                                                text = host.displayName(),
+                                                                style = MaterialTheme.typography.titleSmall,
+                                                                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+                                                                maxLines = 1,
+                                                                overflow = TextOverflow.Ellipsis,
+                                                            )
+                                                            Text(
+                                                                text = if (active) "$subtitle · Active" else subtitle,
+                                                                style = MaterialTheme.typography.bodySmall,
+                                                                color = if (active) MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.8f) else MaterialTheme.colorScheme.onSurfaceVariant,
+                                                            )
+                                                        }
+                                                        IconButton(
+                                                            onClick = {
+                                                                renameHostId = host.pairing.hostId
+                                                                renameText = host.displayName()
+                                                            },
+                                                        ) {
+                                                            Icon(Icons.Rounded.Edit, "Rename PC")
+                                                        }
+                                                        IconButton(onClick = { forgetHostId = host.pairing.hostId }) {
+                                                            Icon(Icons.Rounded.DeleteOutline, "Forget PC")
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -809,10 +865,11 @@ private fun SettingsScreen(
         }
     }
 
-    if (confirmForget) {
+    val targetForgetHost = forgetHostId?.let { id -> deck.hosts.firstOrNull { it.pairing.hostId == id } }
+    if (forgetHostId != null) {
         DektaDialog(
-            title = "Forget paired PC?",
-            dismiss = { confirmForget = false },
+            title = "Forget ${targetForgetHost?.displayName() ?: "paired PC"}?",
+            dismiss = { forgetHostId = null },
             icon = { Icon(Icons.Rounded.LinkOff, null, tint = MaterialTheme.colorScheme.error) },
             sideActions = {
                 val exit = rememberDialogExit()
@@ -823,25 +880,67 @@ private fun SettingsScreen(
                             icon = Icons.Rounded.LinkOff,
                             destructive = true,
                             onClick = {
+                                val id = forgetHostId
                                 exit {
-                                    confirmForget = false
-                                    model.forget()
+                                    forgetHostId = null
+                                    if (id != null) model.forgetHost(id)
                                 }
                             },
                         ),
                         DialogActionItem(
                             label = "Cancel",
                             icon = Icons.Rounded.Close,
-                            onClick = { exit { confirmForget = false } },
+                            onClick = { exit { forgetHostId = null } },
                         ),
                     ),
                 )
             },
         ) {
             Text(
-                text = "You will need to scan a new QR code from your PC to reconnect.",
+                text = "You will need to scan a new QR code from this PC to reconnect.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
+
+    if (renameHostId != null) {
+        DektaDialog(
+            title = "Rename PC",
+            dismiss = { renameHostId = null },
+            icon = { Icon(Icons.Rounded.Edit, null, tint = MaterialTheme.colorScheme.primary) },
+            sideActions = {
+                val exit = rememberDialogExit()
+                ConjoinedActionStack(
+                    items = listOf(
+                        DialogActionItem(
+                            label = "Save",
+                            icon = Icons.Rounded.Check,
+                            prominent = true,
+                            onClick = {
+                                val id = renameHostId
+                                val name = renameText
+                                exit {
+                                    renameHostId = null
+                                    if (id != null) model.renameHost(id, name)
+                                }
+                            },
+                        ),
+                        DialogActionItem(
+                            label = "Cancel",
+                            icon = Icons.Rounded.Close,
+                            onClick = { exit { renameHostId = null } },
+                        ),
+                    ),
+                )
+            },
+        ) {
+            OutlinedTextField(
+                value = renameText,
+                onValueChange = { renameText = it.take(32) },
+                singleLine = true,
+                label = { Text("PC name") },
+                modifier = Modifier.fillMaxWidth(),
             )
         }
     }

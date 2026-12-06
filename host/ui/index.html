@@ -17,7 +17,7 @@
           <img src="icon.png" alt="" width="40" height="40" class="flex-shrink-0" />
           <div class="min-w-0">
             <h1 class="h5 mb-0 fw-semibold lh-sm">Dekta</h1>
-            <div class="small text-body-secondary">Desktop Host</div>
+            <div id="host-name" class="small text-body-secondary text-truncate">Desktop Host</div>
           </div>
         </div>
 
@@ -175,6 +175,19 @@
                 <button class="btn btn-primary" type="submit">Apply</button>
               </div>
             </div>
+
+            <div class="list-group-item d-flex align-items-center justify-content-between gap-3 py-3">
+              <div class="d-flex align-items-center gap-3 min-w-0">
+                <i id="cert-icon" class="bi bi-shield-check fs-5 text-body-secondary flex-shrink-0" aria-hidden="true"></i>
+                <div class="min-w-0">
+                  <div class="fw-medium">Host identity</div>
+                  <div id="cert-status-text" class="small text-body-secondary text-truncate">Checking certificate…</div>
+                </div>
+              </div>
+              <button id="regenerate-identity" class="btn btn-outline-secondary btn-sm flex-shrink-0" type="button">
+                Regenerate
+              </button>
+            </div>
           </form>
         </section>
 
@@ -185,7 +198,7 @@
       </main>
     </div>
 
-    <dialog id="pairing" class="pairing-dialog border-0 p-0 bg-transparent" aria-labelledby="pair-title" closedby="any">
+    <dialog id="pairing" class="dekta-dialog border-0 p-0 bg-transparent" aria-labelledby="pair-title" closedby="any">
       <div class="card border shadow-lg">
         <div class="card-header d-flex align-items-center justify-content-between gap-2 bg-transparent">
           <div class="d-flex align-items-center gap-2 min-w-0">
@@ -199,6 +212,11 @@
           <div id="pair-loading" class="d-flex flex-column align-items-center text-center gap-2 py-3">
             <div class="spinner-border text-primary" role="status" aria-hidden="true"></div>
             <p class="small text-body-secondary mb-0">Generating pairing code...</p>
+          </div>
+
+          <div id="pair-device-picker" class="d-grid gap-2 d-none">
+            <p class="small text-body-secondary mb-0">Multiple USB phones detected. Choose one to pair:</p>
+            <div id="pair-device-list" class="list-group"></div>
           </div>
 
           <div id="qr-stage" class="d-flex flex-column align-items-center gap-2 d-none">
@@ -221,6 +239,64 @@
             <i class="bi bi-arrow-clockwise" aria-hidden="true"></i>
             <span>Try again</span>
           </button>
+        </div>
+      </div>
+    </dialog>
+
+    <dialog id="revoke-dialog" class="dekta-dialog border-0 p-0 bg-transparent" aria-labelledby="revoke-title" closedby="any">
+      <div class="card border shadow-lg">
+        <div class="card-header d-flex align-items-center justify-content-between gap-2 bg-transparent">
+          <div class="d-flex align-items-center gap-2 min-w-0">
+            <i class="bi bi-exclamation-triangle-fill text-danger fs-5" aria-hidden="true"></i>
+            <h1 id="revoke-title" class="h6 mb-0 fw-semibold text-truncate">Revoke device</h1>
+          </div>
+          <button id="close-revoke" class="btn-close flex-shrink-0" type="button" aria-label="Close"></button>
+        </div>
+
+        <div class="card-body d-grid gap-3">
+          <p class="small mb-0">
+            Remove <strong id="revoke-device-name"></strong>? It will be disconnected and must pair again to control this PC.
+          </p>
+          <div class="row g-2">
+            <div class="col-6">
+              <button id="cancel-revoke" class="btn btn-outline-secondary w-100" type="button" autofocus>Cancel</button>
+            </div>
+            <div class="col-6">
+              <button id="confirm-revoke" class="btn btn-danger w-100 d-inline-flex align-items-center justify-content-center gap-2" type="button">
+                <i class="bi bi-trash" aria-hidden="true"></i>
+                <span>Revoke</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </dialog>
+
+    <dialog id="regenerate-dialog" class="dekta-dialog border-0 p-0 bg-transparent" aria-labelledby="regenerate-title" closedby="any">
+      <div class="card border shadow-lg">
+        <div class="card-header d-flex align-items-center justify-content-between gap-2 bg-transparent">
+          <div class="d-flex align-items-center gap-2 min-w-0">
+            <i class="bi bi-shield-exclamation text-warning fs-5" aria-hidden="true"></i>
+            <h1 id="regenerate-title" class="h6 mb-0 fw-semibold text-truncate">Regenerate host identity</h1>
+          </div>
+          <button id="close-regenerate" class="btn-close flex-shrink-0" type="button" aria-label="Close"></button>
+        </div>
+
+        <div class="card-body d-grid gap-3">
+          <p class="small mb-0">
+            Generate a new TLS certificate and host ID? All currently paired devices will be disconnected and must pair again.
+          </p>
+          <div class="row g-2">
+            <div class="col-6">
+              <button id="cancel-regenerate" class="btn btn-outline-secondary w-100" type="button" autofocus>Cancel</button>
+            </div>
+            <div class="col-6">
+              <button id="confirm-regenerate" class="btn btn-warning w-100 d-inline-flex align-items-center justify-content-center gap-2" type="button">
+                <i class="bi bi-arrow-repeat" aria-hidden="true"></i>
+                <span>Regenerate</span>
+              </button>
+            </div>
+          </div>
         </div>
       </div>
     </dialog>
