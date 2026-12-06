@@ -23,6 +23,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -88,6 +89,8 @@ class TileDetailActivity : DektaActivity() {
                     } else {
                         TileDetailScreen(
                             tile = tile,
+                            profileId = profile.id,
+                            folders = folders,
                             profileName = profile.name,
                             pageName = page.name,
                             model = model,
@@ -124,6 +127,8 @@ class TileDetailActivity : DektaActivity() {
 @Composable
 private fun TileDetailScreen(
     tile: Tile,
+    profileId: String,
+    folders: List<String>,
     profileName: String,
     pageName: String,
     model: DeckViewModel,
@@ -268,7 +273,7 @@ private fun TileDetailScreen(
                     TileKind.Clock -> ClockDetail(palette)
                     TileKind.Fader, TileKind.Knob -> FaderDetail(tile, palette, connection, link)
                     TileKind.Button, TileKind.Toggle -> ActionDetail(tile, palette, model, deck, link)
-                    TileKind.Folder -> FolderDetail(tile, palette)
+                    TileKind.Folder -> FolderDetail(tile, palette, profileId, folders)
                     TileKind.Page -> PageLinkDetail(tile, palette)
                 }
             }
@@ -739,10 +744,89 @@ private fun ActionDetail(
             }
         }
     }
+
+    (tile.action as? Action.Sequence)?.let { seq ->
+        SequenceStepsCard(
+            title = if (tile.kind == TileKind.Toggle) "On sequence steps" else "Sequence steps",
+            steps = seq.steps,
+            palette = palette,
+        )
+    }
+    (tile.offAction as? Action.Sequence)?.let { seq ->
+        SequenceStepsCard(
+            title = "Off sequence steps",
+            steps = seq.steps,
+            palette = palette,
+        )
+    }
 }
 
 @Composable
-private fun FolderDetail(tile: Tile, palette: TilePalette) {
+private fun SequenceStepsCard(
+    title: String,
+    steps: List<Action>,
+    palette: TilePalette,
+) {
+    DetailCard {
+        Text(
+            text = title,
+            style = MaterialTheme.typography.labelLarge,
+            color = palette.accent,
+            fontWeight = FontWeight.SemiBold,
+        )
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            steps.forEachIndexed { index, step ->
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainer,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Surface(
+                            shape = CircleShape,
+                            color = palette.container,
+                            contentColor = palette.onContainer,
+                            modifier = Modifier.size(28.dp),
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Text(
+                                    text = "${index + 1}",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                            }
+                        }
+                        Icon(
+                            imageVector = if (step is Action.Delay) Icons.Rounded.Timer else Icons.Rounded.Bolt,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Text(
+                            text = describeAction(step),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun FolderDetail(
+    tile: Tile,
+    palette: TilePalette,
+    profileId: String,
+    folders: List<String>,
+) {
+    val context = LocalContext.current
     val totalTiles = tile.children.sumOf { it.tiles.size }
     DetailCard {
         Text(
@@ -754,6 +838,85 @@ private fun FolderDetail(tile: Tile, palette: TilePalette) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             StatChip("Pages", tile.children.size.toString(), Modifier.weight(1f))
             StatChip("Tiles", totalTiles.toString(), Modifier.weight(1f))
+        }
+    }
+    tile.children.forEach { childPage ->
+        DetailCard {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = childPage.name,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+                Text(
+                    text = "${childPage.tiles.size} tiles",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            if (childPage.tiles.isEmpty()) {
+                Text(
+                    text = "No tiles on this page",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            } else {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    childPage.tiles.chunked(3).forEach { row ->
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            row.forEach { childTile ->
+                                val childPalette = childTile.tint.palette()
+                                Surface(
+                                    onClick = {
+                                        context.startActivity(
+                                            TileDetailActivity.intent(
+                                                context = context,
+                                                profileId = profileId,
+                                                folders = folders + tile.id,
+                                                pageId = childPage.id,
+                                                tileId = childTile.id,
+                                            ),
+                                        )
+                                    },
+                                    shape = RoundedCornerShape(18.dp),
+                                    color = childPalette.container,
+                                    contentColor = childPalette.onContainer,
+                                    modifier = Modifier.weight(1f),
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        DeckIcon(childTile.icon, childPalette.onContainer, size = 20.dp)
+                                        Column(Modifier.weight(1f)) {
+                                            Text(
+                                                text = childTile.label.ifBlank { childTile.kind.label },
+                                                style = MaterialTheme.typography.labelLarge,
+                                                fontWeight = FontWeight.SemiBold,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                            Text(
+                                                text = childTile.kind.label,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = childPalette.onContainer.copy(alpha = 0.78f),
+                                                maxLines = 1,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                            repeat(3 - row.size) { Spacer(Modifier.weight(1f)) }
+                        }
+                    }
+                }
+            }
         }
     }
 }
