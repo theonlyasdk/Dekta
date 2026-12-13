@@ -11,7 +11,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.outlined.*
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -31,22 +32,32 @@ fun ProfilePicker(
     dismiss: () -> Unit,
     select: (String) -> Unit,
     save: (Profile) -> Unit,
+    duplicate: ((String) -> Unit)? = null,
     delete: (String) -> Unit,
 ) {
     BackHandler(onBack = dismiss)
+    val tokens = LocalDektaColors.current
     var editor by remember { mutableStateOf<Profile?>(null) }
+    var search by remember { mutableStateOf("") }
     val active = profiles.firstOrNull { it.id == selected } ?: profiles.first()
+    val filteredProfiles = remember(profiles, search) {
+        val q = search.trim()
+        if (q.isBlank()) profiles
+        else profiles.filter {
+            it.name.contains(q, ignoreCase = true) || it.app.contains(q, ignoreCase = true)
+        }
+    }
 
     Surface(
         modifier = Modifier.fillMaxSize(),
-        color = MaterialTheme.colorScheme.surface,
+        color = tokens.background,
     ) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
                 .windowInsetsPadding(WindowInsets.displayCutout)
-                .padding(horizontal = 16.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+                .padding(horizontal = pageHorizontalPadding(), vertical = Spacing.md),
+            verticalArrangement = Arrangement.spacedBy(Spacing.md),
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -54,56 +65,52 @@ fun ProfilePicker(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Row(
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(Spacing.md),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    val (backInteraction, backScale) = rememberLiquidPress()
-                    Surface(
+                    IconAction(
+                        icon = Icons.AutoMirrored.Outlined.ArrowBack,
+                        contentDescription = "Back",
                         onClick = dismiss,
-                        interactionSource = backInteraction,
-                        shape = CircleShape,
-                        color = MaterialTheme.colorScheme.surfaceContainer,
-                        contentColor = MaterialTheme.colorScheme.onSurface,
-                        modifier = Modifier
-                            .size(44.dp)
-                            .graphicsLayer {
-                                scaleX = backScale.value
-                                scaleY = backScale.value
-                            },
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Back", Modifier.size(20.dp))
-                        }
-                    }
+                    )
                     Text(
                         text = "Profiles",
-                        style = MaterialTheme.typography.headlineSmall,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.onSurface,
+                        style = DektaText.pageTitle,
+                        color = tokens.onSurface,
                     )
                 }
 
-                if (profiles.size < 32) {
-                    Surface(
-                        shape = CircleShape,
-                        color = MaterialTheme.colorScheme.surfaceContainer,
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .height(48.dp)
-                                .padding(horizontal = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(Spacing.sm),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (profiles.size > 4) {
+                        TextField(
+                            value = search,
+                            onValueChange = { search = it.take(32) },
+                            placeholder = { Text("Search…", style = DektaText.supporting) },
+                            leadingIcon = { Icon(Icons.Outlined.Search, null, tint = tokens.onSurfaceVariant, modifier = Modifier.size(18.dp)) },
+                            singleLine = true,
+                            shape = RoundedCornerShape(DektaRadii.control),
+                            colors = TextFieldDefaults.colors(
+                                focusedContainerColor = tokens.surface,
+                                unfocusedContainerColor = tokens.surface,
+                                focusedIndicatorColor = androidx.compose.ui.graphics.Color.Transparent,
+                                unfocusedIndicatorColor = androidx.compose.ui.graphics.Color.Transparent,
+                            ),
+                            modifier = Modifier.widthIn(min = 140.dp, max = 200.dp),
+                        )
+                    }
+                    if (profiles.size < 32) {
+                        Button(
+                            onClick = { editor = Profile(name = "") },
+                            shape = RoundedCornerShape(DektaRadii.control),
+                            contentPadding = PaddingValues(horizontal = 16.dp),
+                            modifier = Modifier.height(40.dp),
                         ) {
-                            Button(
-                                onClick = { editor = Profile(name = "") },
-                                shape = CircleShape,
-                                contentPadding = PaddingValues(horizontal = 18.dp),
-                                modifier = Modifier.height(36.dp),
-                            ) {
-                                Icon(Icons.Rounded.Add, null, Modifier.size(18.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text("New profile")
-                            }
+                            Icon(Icons.Outlined.Add, null, Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("New profile", style = DektaText.supporting)
                         }
                     }
                 }
@@ -122,7 +129,7 @@ fun ProfilePicker(
                         modifier = modifier.verticalScroll(rememberScrollState()),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        profiles.forEachIndexed { index, profile ->
+                        filteredProfiles.forEachIndexed { index, profile ->
                             val chosen = profile.id == selected
                             val tint = profile.pages.firstOrNull()?.tiles?.firstOrNull()?.tint
                                 ?: Tint.entries[index % Tint.entries.size]
@@ -231,7 +238,20 @@ fun ProfilePicker(
             dismiss = { editor = null },
             actions = {
                 val exit = rememberDialogExit()
-                if (profiles.size > 1 && profiles.any { it.id == original.id }) {
+                val isExisting = profiles.any { it.id == original.id }
+                if (isExisting && duplicate != null && profiles.size < 32) {
+                    TextButton(
+                        onClick = {
+                            exit {
+                                duplicate(original.id)
+                                editor = null
+                            }
+                        },
+                    ) {
+                        Text("Duplicate")
+                    }
+                }
+                if (profiles.size > 1 && isExisting) {
                     TextButton(
                         onClick = {
                             if (confirmDelete) {

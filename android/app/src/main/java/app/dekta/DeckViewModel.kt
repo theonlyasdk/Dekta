@@ -33,6 +33,11 @@ class DeckViewModel(application: Application) : AndroidViewModel(application) {
     val deck = _deck.asStateFlow()
     private val _notice = MutableStateFlow<String?>(null)
     val notice = _notice.asStateFlow()
+    private val history = ProfileHistory()
+    private val _canUndo = MutableStateFlow(false)
+    val canUndo = _canUndo.asStateFlow()
+    private val _canRedo = MutableStateFlow(false)
+    val canRedo = _canRedo.asStateFlow()
     val connection = Connection(application)
     private val pendingToggles = mutableMapOf<String, Triple<String, Boolean, Long>>()
     private val writes = Channel<LocalDeck>(Channel.CONFLATED)
@@ -209,13 +214,40 @@ class DeckViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    private fun mutate(change: (LocalDeck) -> LocalDeck) {
+    private fun mutate(recordUndo: Boolean = false, change: (LocalDeck) -> LocalDeck) {
         val before = _deck.value ?: return
         val after = change(before)
         if (before != after) {
+            if (recordUndo && before.profiles != after.profiles) {
+                history.record(before.profiles)
+                _canUndo.value = history.canUndo
+                _canRedo.value = history.canRedo
+            }
             _deck.value = after
             writes.trySend(after)
         }
+    }
+
+    fun undo() {
+        val current = _deck.value ?: return
+        val prev = history.undo(current.profiles) ?: return
+        _canUndo.value = history.canUndo
+        _canRedo.value = history.canRedo
+        val next = current.copy(profiles = prev).prunedToggles()
+        _deck.value = next
+        writes.trySend(next)
+        showNotice("Undid change")
+    }
+
+    fun redo() {
+        val current = _deck.value ?: return
+        val nextProfiles = history.redo(current.profiles) ?: return
+        _canUndo.value = history.canUndo
+        _canRedo.value = history.canRedo
+        val next = current.copy(profiles = nextProfiles).prunedToggles()
+        _deck.value = next
+        writes.trySend(next)
+        showNotice("Redid change")
     }
 
     fun settings(change: (Preferences) -> Preferences) {
@@ -225,35 +257,93 @@ class DeckViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     /** Replaces the current profile's pages with a preset. */
-    fun applyPreset(preset: DeckPreset) = mutate { local ->
-        val id = local.manualProfile ?: local.profiles.first().id
+    fun applyPreset(preset: DeckPreset, id: String) = mutate(recordUndo = true) { local ->
         local.copy(
             profiles = local.profiles.map { profile ->
-                if (profile.id == id) profile.copy(pages = preset.pages.map(Page::fresh)) else profile
+                if (profile.id == id) profile.copy(pages = copyDeckPages(preset.pages)) else profile
             },
             manualProfile = id,
             // Keep other profiles' switch states; prune only the tiles this preset replaced.
         ).prunedToggles()
     }
 
+    fun saveCustomDeck(profileId: String) {
+        val profile = _deck.value?.profiles?.firstOrNull { it.id == profileId } ?: return
+        val preset = DeckPreset(profile.id, profile.name, "Custom deck", profile.pages)
+        mutate { local ->
+            local.copy(customDecks = listOf(preset) + local.customDecks.filterNot { it.id == preset.id })
+        }
+        showNotice("Saved ${profile.name} as a custom deck")
+    }
+
     fun select(id: String) = mutate { it.copy(manualProfile = id) }
 
-    fun profile(profile: Profile) = mutate { local ->
+    fun profile(profile: Profile) = mutate(recordUndo = true) { local ->
         val next = if (local.profiles.any { it.id == profile.id }) {
             local.profiles.map { if (it.id == profile.id) profile else it }
         } else if (local.profiles.size < 32) local.profiles + profile else local.profiles
         local.copy(profiles = next)
     }
 
-    fun deleteProfile(id: String) = mutate { local ->
+    fun duplicateProfile(id: String): Profile? {
+        val local = _deck.value ?: return null
+        if (local.profiles.size >= 32) return null
+        val source = local.profiles.firstOrNull { it.id == id } ?: return null
+        val taken = local.profiles.map { it.name.trim().lowercase() }.toSet()
+        var copyName = "${source.name} copy".take(32)
+        var n = 2
+        while (copyName.trim().lowercase() in taken) {
+            copyName = "${source.name.take(24)} $n"
+            n++
+        }
+        val created = source.copy(
+            id = newId(),
+            name = copyName,
+            app = "",
+            pages = source.pages.map(Page::fresh),
+        )
+        mutate(recordUndo = true) { state ->
+            state.copy(profiles = state.profiles + created, manualProfile = created.id)
+        }
+        return created
+    }
+
+    fun deleteProfile(id: String) = mutate(recordUndo = true) { local ->
         if (local.profiles.size <= 1) local else local.copy(profiles = local.profiles.filterNot { it.id == id },
             manualProfile = local.manualProfile?.takeUnless { it == id }).prunedToggles()
     }
 
-    fun pages(profileId: String, folders: List<String>, change: (List<Page>) -> List<Page>) = mutate { local ->
+    fun pages(profileId: String, folders: List<String>, change: (List<Page>) -> List<Page>) = mutate(recordUndo = true) { local ->
         local.copy(profiles = local.profiles.map { profile ->
             if (profile.id == profileId) profile.copy(pages = removeBrokenLinks(updatePages(profile.pages, folders, change))) else profile
         }).prunedToggles()
+    }
+
+    fun duplicatePage(profileId: String, folders: List<String>, pageId: String): Page? {
+        var created: Page? = null
+        pages(profileId, folders) { list ->
+            val (next, duplicated) = duplicatePageInList(list, pageId)
+            created = duplicated
+            next
+        }
+        return created
+    }
+
+    fun movePage(profileId: String, folders: List<String>, pageId: String, delta: Int) {
+        pages(profileId, folders) { list -> movePageInList(list, pageId, delta) }
+    }
+
+    fun copyOrMoveTile(
+        profileId: String,
+        folders: List<String>,
+        fromPageId: String,
+        toPageId: String,
+        tile: Tile,
+        removeOriginal: Boolean,
+    ) {
+        pages(profileId, folders) { list ->
+            copyOrMoveTileInPages(list, fromPageId, toPageId, tile, removeOriginal)
+        }
     }
 
     fun tiles(profileId: String, folders: List<String>, pageId: String, change: (List<Tile>) -> List<Tile>) =
@@ -267,22 +357,7 @@ class DeckViewModel(application: Application) : AndroidViewModel(application) {
         tileId: String,
         targetTileId: String? = null,
     ) = pages(profileId, folders) { list ->
-        if (fromPageId == toPageId) return@pages list
-        val moving = list.firstOrNull { it.id == fromPageId }?.tiles?.firstOrNull { it.id == tileId } ?: return@pages list
-        val destCount = list.firstOrNull { it.id == toPageId }?.tiles?.size ?: return@pages list
-        if (destCount >= 96) return@pages list
-        list.map { p ->
-            when (p.id) {
-                fromPageId -> p.copy(tiles = p.tiles.filterNot { it.id == tileId })
-                toPageId -> {
-                    val dest = p.tiles.toMutableList()
-                    val idx = targetTileId?.let { tid -> dest.indexOfFirst { it.id == tid } }?.takeIf { it >= 0 }
-                    if (idx != null) dest.add(idx, moving) else dest.add(moving)
-                    p.copy(tiles = dest)
-                }
-                else -> p
-            }
-        }
+        moveTileAcrossPages(list, fromPageId, toPageId, tileId, targetTileId)
     }
 
     private fun toggle(id: String, value: Boolean) = mutate { it.copy(toggles = it.toggles + (id to value)) }
@@ -312,7 +387,7 @@ class DeckViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun importFrom(uri: Uri) {
+    fun importFrom(uri: Uri, merge: Boolean = false) {
         viewModelScope.launch {
             try {
                 val file = withContext(Dispatchers.IO) {
@@ -332,10 +407,78 @@ class DeckViewModel(application: Application) : AndroidViewModel(application) {
                     require(shallowJson(json))
                     WireJson.decodeFromString<DeckFile>(json).validated()
                 }
-                mutate { it.copy(profiles = file.profiles, manualProfile = file.profiles.first().id, toggles = emptyMap()) }
-                showNotice("Imported")
+                if (merge) {
+                    var addedCount = 0
+                    mutate(recordUndo = true) {
+                        val (merged, added) = mergeImportedProfiles(it.profiles, file.profiles)
+                        addedCount = added
+                        it.copy(profiles = merged)
+                    }
+                    showNotice(
+                        if (addedCount > 0) "Added $addedCount profile${if (addedCount == 1) "" else "s"}"
+                        else "Profile limit reached (32)",
+                    )
+                } else {
+                    mutate(recordUndo = true) {
+                        it.copy(profiles = file.profiles, manualProfile = file.profiles.first().id, toggles = emptyMap())
+                    }
+                    showNotice("Imported")
+                }
             } catch (cancelled: CancellationException) { throw cancelled }
             catch (_: Exception) { showNotice("Invalid deck file") }
+        }
+    }
+}
+
+internal class ProfileHistory(private val capacity: Int = 30) {
+    private val undoStack = ArrayDeque<List<Profile>>()
+    private val redoStack = ArrayDeque<List<Profile>>()
+
+    val canUndo: Boolean get() = undoStack.isNotEmpty()
+    val canRedo: Boolean get() = redoStack.isNotEmpty()
+
+    fun record(previous: List<Profile>) {
+        if (undoStack.size >= capacity) undoStack.removeFirst()
+        undoStack.addLast(previous)
+        redoStack.clear()
+    }
+
+    fun undo(current: List<Profile>): List<Profile>? {
+        val prev = undoStack.removeLastOrNull() ?: return null
+        if (redoStack.size >= capacity) redoStack.removeFirst()
+        redoStack.addLast(current)
+        return prev
+    }
+
+    fun redo(current: List<Profile>): List<Profile>? {
+        val next = redoStack.removeLastOrNull() ?: return null
+        if (undoStack.size >= capacity) undoStack.removeFirst()
+        undoStack.addLast(current)
+        return next
+    }
+}
+
+internal fun moveTileAcrossPages(
+    pages: List<Page>,
+    fromPageId: String,
+    toPageId: String,
+    tileId: String,
+    targetTileId: String? = null,
+): List<Page> {
+    if (fromPageId == toPageId) return pages
+    val moving = pages.firstOrNull { it.id == fromPageId }?.tiles?.firstOrNull { it.id == tileId } ?: return pages
+    val destCount = pages.firstOrNull { it.id == toPageId }?.tiles?.size ?: return pages
+    if (destCount >= 96) return pages
+    return pages.map { p ->
+        when (p.id) {
+            fromPageId -> p.copy(tiles = p.tiles.filterNot { it.id == tileId })
+            toPageId -> {
+                val dest = p.tiles.toMutableList()
+                val idx = targetTileId?.let { tid -> dest.indexOfFirst { it.id == tid } }?.takeIf { it >= 0 }
+                if (idx != null) dest.add(idx, moving) else dest.add(moving)
+                p.copy(tiles = dest)
+            }
+            else -> p
         }
     }
 }

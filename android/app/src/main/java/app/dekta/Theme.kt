@@ -3,16 +3,13 @@
 package app.dekta
 
 import android.animation.ValueAnimator
-import android.os.Build
-import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.AnimationSpec
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
-import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.background
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -25,7 +22,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -36,17 +33,13 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -55,82 +48,10 @@ import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.DialogWindowProvider
 import kotlinx.coroutines.launch
 
-val LiquidSpring = spring<Float>(dampingRatio = 0.58f, stiffness = 440f)
-val LiquidSpatialSpring = spring<Float>(dampingRatio = 0.74f, stiffness = 380f)
-val LiquidFastSpring = spring<Float>(dampingRatio = 0.64f, stiffness = 620f)
-private val EmphasizedAccelerate = CubicBezierEasing(0.3f, 0.0f, 0.8f, 0.15f)
-
-private val DektaDarkColors = darkColorScheme(
-    primary = Color(0xFF4CC2FF),
-    onPrimary = Color(0xFF00293E),
-    primaryContainer = Color(0xFF004B70),
-    onPrimaryContainer = Color(0xFFCDE9FF),
-    secondary = Color(0xFFB4C9D8),
-    onSecondary = Color(0xFF1F333E),
-    secondaryContainer = Color(0xFF28282D),
-    onSecondaryContainer = Color(0xFFEAECEF),
-    tertiary = Color(0xFFC5C0FF),
-    onTertiary = Color(0xFF2B2660),
-    tertiaryContainer = Color(0xFF3E3878),
-    onTertiaryContainer = Color(0xFFE5E0FF),
-    error = Color(0xFFFF6B6B),
-    onError = Color(0xFF4F0006),
-    errorContainer = Color(0xFF54181C),
-    onErrorContainer = Color(0xFFFFDAD6),
-    background = Color(0xFF000000),
-    onBackground = Color(0xFFF2F3F5),
-    surface = Color(0xFF000000),
-    onSurface = Color(0xFFF2F3F5),
-    surfaceVariant = Color(0xFF2C2C30),
-    onSurfaceVariant = Color(0xFFA0A3AB),
-    surfaceContainerLowest = Color(0xFF000000),
-    surfaceContainerLow = Color(0xFF121214),
-    surfaceContainer = Color(0xFF19191C),
-    surfaceContainerHigh = Color(0xFF222226),
-    surfaceContainerHighest = Color(0xFF2B2B30),
-    outline = Color(0xFF55575E),
-    outlineVariant = Color(0xFF2C2C32),
-)
-
-private val DektaLightColors = lightColorScheme(
-    primary = Color(0xFF0077CC),
-    onPrimary = Color(0xFFFFFFFF),
-    primaryContainer = Color(0xFFD6EAFF),
-    onPrimaryContainer = Color(0xFF00203A),
-    secondary = Color(0xFF4D606E),
-    onSecondary = Color(0xFFFFFFFF),
-    secondaryContainer = Color(0xFFE3E6EC),
-    onSecondaryContainer = Color(0xFF181B20),
-    tertiary = Color(0xFF595296),
-    onTertiary = Color(0xFFFFFFFF),
-    tertiaryContainer = Color(0xFFE6E0FF),
-    onTertiaryContainer = Color(0xFF17104C),
-    error = Color(0xFFD32F2F),
-    onError = Color(0xFFFFFFFF),
-    errorContainer = Color(0xFFFFE1DF),
-    onErrorContainer = Color(0xFF4C0808),
-    background = Color(0xFFF4F5F7),
-    onBackground = Color(0xFF121316),
-    surface = Color(0xFFF4F5F7),
-    onSurface = Color(0xFF121316),
-    surfaceVariant = Color(0xFFE2E4EA),
-    onSurfaceVariant = Color(0xFF5A5D66),
-    surfaceContainerLowest = Color(0xFFFFFFFF),
-    surfaceContainerLow = Color(0xFFFFFFFF),
-    surfaceContainer = Color(0xFFECEEF2),
-    surfaceContainerHigh = Color(0xFFE4E7EC),
-    surfaceContainerHighest = Color(0xFFDADEE5),
-    outline = Color(0xFF7B7E87),
-    outlineVariant = Color(0xFFD5D8E0),
-)
-
-private val DektaShapes = Shapes(
-    extraSmall = RoundedCornerShape(8.dp),
-    small = RoundedCornerShape(12.dp),
-    medium = RoundedCornerShape(16.dp),
-    large = RoundedCornerShape(24.dp),
-    extraLarge = RoundedCornerShape(28.dp),
-)
+private val EaseOut = CubicBezierEasing(0.0f, 0.0f, 0.2f, 1.0f)
+val LiquidSpring = tween<Float>(durationMillis = 200, easing = EaseOut)
+val LiquidSpatialSpring = tween<Float>(durationMillis = 220, easing = EaseOut)
+val LiquidFastSpring = tween<Float>(durationMillis = 150, easing = EaseOut)
 
 val LocalDarkTheme = staticCompositionLocalOf { true }
 val LocalAnimationsEnabled = staticCompositionLocalOf { true }
@@ -143,13 +64,12 @@ fun rememberDialogExit(): (() -> Unit) -> Unit = LocalDialogExit.current
 fun rememberMotionEnabled(): Boolean = ValueAnimator.areAnimatorsEnabled() && LocalAnimationsEnabled.current
 
 /**
- * Interruption-safe C1 continuous parallel spring tracker.
- * Preserves instantaneous velocity when retargeted mid-flight.
+ * Interruption-safe C1 continuous parallel tracker.
  */
 @Composable
 fun rememberParallelFloat(
     target: Float,
-    spec: AnimationSpec<Float> = spring(dampingRatio = 0.86f, stiffness = 440f),
+    spec: AnimationSpec<Float> = LiquidSpring,
 ): State<Float> {
     val motion = rememberMotionEnabled()
     val anim = remember { Animatable(target) }
@@ -219,8 +139,8 @@ private fun Tint.buildPalette(dark: Boolean): TilePalette =
 @Composable
 fun DektaTheme(
     themeMode: ThemeMode = ThemeMode.System,
-    dynamicColor: Boolean = true,
-    oledBlack: Boolean = true,
+    dynamicColor: Boolean = false,
+    oledBlack: Boolean = false,
     animations: Boolean = true,
     content: @Composable () -> Unit,
 ) {
@@ -229,58 +149,18 @@ fun DektaTheme(
         ThemeMode.Dark -> true
         ThemeMode.Light -> false
     }
-    val context = LocalContext.current
-    val base = if (dynamicColor && Build.VERSION.SDK_INT >= 31) {
-        if (dark) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
-    } else if (dark) {
-        DektaDarkColors
-    } else {
-        DektaLightColors
-    }
-    val colors = if (dark) {
-        if (oledBlack) {
-            base.copy(
-                background = Color.Black,
-                surface = Color.Black,
-                surfaceContainerLowest = Color.Black,
-                surfaceContainerLow = Color(0xFF121214),
-                surfaceContainer = Color(0xFF19191C),
-                surfaceContainerHigh = Color(0xFF222226),
-                surfaceContainerHighest = Color(0xFF2B2B30),
-                outlineVariant = Color(0xFF2C2C32),
-            )
-        } else {
-            base.copy(
-                background = Color(0xFF111216),
-                surface = Color(0xFF111216),
-                surfaceContainerLowest = Color(0xFF0C0D10),
-                surfaceContainerLow = Color(0xFF17181D),
-                surfaceContainer = Color(0xFF1D1E24),
-                surfaceContainerHigh = Color(0xFF25272E),
-                surfaceContainerHighest = Color(0xFF2F3139),
-                outlineVariant = Color(0xFF353740),
-            )
-        }
-    } else {
-        base.copy(
-            background = Color(0xFFF4F5F7),
-            surface = Color(0xFFF4F5F7),
-            surfaceContainerLowest = Color(0xFFFFFFFF),
-            surfaceContainerLow = Color(0xFFFFFFFF),
-            surfaceContainer = Color(0xFFECEEF2),
-            surfaceContainerHigh = Color(0xFFE4E7EC),
-            surfaceContainerHighest = Color(0xFFDADEE5),
-            outlineVariant = Color(0xFFD5D8E0),
-        )
-    }
+    val tokens = if (dark) DarkDektaTokens else LightDektaTokens
+    val colors = if (dark) DektaDarkColorScheme else DektaLightColorScheme
 
     CompositionLocalProvider(
         LocalDarkTheme provides dark,
         LocalAnimationsEnabled provides animations,
+        LocalDektaColors provides tokens,
     ) {
         MaterialTheme(
             colorScheme = colors,
             shapes = DektaShapes,
+            typography = DektaTypography,
             content = content,
         )
     }
@@ -397,9 +277,9 @@ fun DektaDialog(
             closing = true
             scope.launch {
                 if (motion) {
-                    val closeSpring = spring<Float>(dampingRatio = 0.92f, stiffness = 620f)
-                    launch { progress.animateTo(0f, closeSpring, initialVelocity = progress.velocity) }
-                    alphaAnim.animateTo(0f, closeSpring, initialVelocity = alphaAnim.velocity)
+                    val closeAnim = tween<Float>(durationMillis = 160, easing = EaseOut)
+                    launch { progress.animateTo(0f, closeAnim) }
+                    alphaAnim.animateTo(0f, closeAnim)
                 } else {
                     progress.snapTo(0f)
                     alphaAnim.snapTo(0f)
@@ -412,8 +292,9 @@ fun DektaDialog(
 
     LaunchedEffect(Unit) {
         if (motion) {
-            launch { alphaAnim.animateTo(1f, spring(dampingRatio = 0.88f, stiffness = 560f), initialVelocity = alphaAnim.velocity) }
-            progress.animateTo(1f, spring(dampingRatio = 0.72f, stiffness = 460f), initialVelocity = progress.velocity)
+            val openAnim = tween<Float>(durationMillis = 200, easing = EaseOut)
+            launch { alphaAnim.animateTo(1f, openAnim) }
+            progress.animateTo(1f, openAnim)
         } else {
             alphaAnim.snapTo(1f)
             progress.snapTo(1f)
@@ -461,9 +342,9 @@ fun DektaDialog(
                             scaleY = scale
                         }
                         .onGloballyPositioned { panelBounds = it.boundsInRoot() },
-                    shape = MaterialTheme.shapes.extraLarge,
-                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                    shadowElevation = 16.dp,
+                    shape = RoundedCornerShape(DektaRadii.sheet),
+                    color = LocalDektaColors.current.surface,
+                    shadowElevation = 0.dp,
                 ) {
                     Column(Modifier.padding(22.dp)) {
                         if (sideActions != null) {
@@ -562,11 +443,11 @@ fun DektaTextField(
         minLines = lines,
         maxLines = lines,
         keyboardOptions = keyboardOptions,
-        shape = MaterialTheme.shapes.medium,
+        shape = RoundedCornerShape(DektaRadii.control),
         colors = TextFieldDefaults.colors(
-            focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
-            unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
-            disabledContainerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+            focusedContainerColor = LocalDektaColors.current.surfacePressed,
+            unfocusedContainerColor = LocalDektaColors.current.surfacePressed,
+            disabledContainerColor = LocalDektaColors.current.surfacePressed,
             focusedIndicatorColor = Color.Transparent,
             unfocusedIndicatorColor = Color.Transparent,
             disabledIndicatorColor = Color.Transparent,
@@ -601,14 +482,14 @@ fun <T> DektaDropdown(
             leadingIcon = selected?.let { item -> leadingIcon?.let { icon -> { icon(item) } } },
             trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = expanded) },
             colors = TextFieldDefaults.colors(
-                focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
-                unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
-                disabledContainerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                focusedContainerColor = LocalDektaColors.current.surfacePressed,
+                unfocusedContainerColor = LocalDektaColors.current.surfacePressed,
+                disabledContainerColor = LocalDektaColors.current.surfacePressed,
                 focusedIndicatorColor = Color.Transparent,
                 unfocusedIndicatorColor = Color.Transparent,
                 disabledIndicatorColor = Color.Transparent,
             ),
-            shape = MaterialTheme.shapes.medium,
+            shape = RoundedCornerShape(DektaRadii.control),
             modifier = Modifier
                 .menuAnchor(ExposedDropdownMenuAnchorType.PrimaryNotEditable)
                 .fillMaxWidth(),
@@ -616,9 +497,9 @@ fun <T> DektaDropdown(
         ExposedDropdownMenu(
             expanded = expanded,
             onDismissRequest = { expanded = false },
-            shape = MaterialTheme.shapes.large,
-            containerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
-            shadowElevation = 12.dp,
+            shape = RoundedCornerShape(DektaRadii.control),
+            containerColor = LocalDektaColors.current.surface,
+            shadowElevation = 0.dp,
         ) {
             values.forEach { item ->
                 val isSelected = item == selected
@@ -626,14 +507,15 @@ fun <T> DektaDropdown(
                     text = {
                         Text(
                             text = name(item),
-                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
+                            style = DektaText.rowTitle,
+                            fontWeight = if (isSelected) FontWeight.Medium else FontWeight.Normal,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
                     },
                     leadingIcon = leadingIcon?.let { icon -> { icon(item) } },
                     trailingIcon = if (isSelected) {
-                        { Icon(Icons.Rounded.Check, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.primary) }
+                        { Icon(Icons.Outlined.Check, null, Modifier.size(18.dp), tint = LocalDektaColors.current.accent) }
                     } else null,
                     onClick = {
                         expanded = false
@@ -655,75 +537,45 @@ fun <T> DektaSegmentedControl(
     modifier: Modifier = Modifier,
     icon: ((T) -> ImageVector)? = null,
 ) {
-    val selectedIndex = options.indexOf(selected).coerceAtLeast(0)
-    val motion = rememberMotionEnabled()
-    val animatedIndex by rememberParallelFloat(
-        target = selectedIndex.toFloat(),
-        spec = if (motion) LiquidSpring else snap(),
-    )
-    Surface(
-        modifier = modifier.height(44.dp),
-        shape = CircleShape,
-        color = MaterialTheme.colorScheme.surfaceContainerLowest,
+    val tokens = LocalDektaColors.current
+    SingleChoiceSegmentedButtonRow(
+        modifier = modifier.heightIn(min = 40.dp),
     ) {
-        BoxWithConstraints(
-            Modifier
-                .fillMaxSize()
-                .padding(4.dp),
-        ) {
-            val count = options.size.coerceAtLeast(1)
-            val segmentWidth = maxWidth / count
-            val density = LocalDensity.current
-            val segmentPx = with(density) { segmentWidth.toPx() }
-            Box(
-                Modifier
-                    .width(segmentWidth)
-                    .fillMaxHeight()
-                    .graphicsLayer { translationX = animatedIndex * segmentPx }
-                    .clip(CircleShape)
-                    .background(MaterialTheme.colorScheme.primaryContainer),
-            )
-            Row(Modifier.fillMaxSize()) {
-                options.forEachIndexed { idx, option ->
-                    val isSelected = option == selected
-                    val activeFraction = (1f - kotlin.math.abs(animatedIndex - idx)).coerceIn(0f, 1f)
-                    val textColor = lerp(
-                        MaterialTheme.colorScheme.onSurfaceVariant,
-                        MaterialTheme.colorScheme.onPrimaryContainer,
-                        activeFraction,
-                    )
-                    Row(
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxHeight()
-                            .clip(CircleShape)
-                            .clickable(
-                                interactionSource = remember { MutableInteractionSource() },
-                                indication = null,
-                                role = Role.Tab,
-                            ) { onSelect(option) }
-                            .padding(horizontal = 6.dp),
-                        horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterHorizontally),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        icon?.let { getIcon ->
-                            Icon(
-                                imageVector = getIcon(option),
-                                contentDescription = null,
-                                tint = textColor,
-                                modifier = Modifier.size(16.dp),
-                            )
-                        }
-                        Text(
-                            text = label(option),
-                            color = textColor,
-                            style = MaterialTheme.typography.labelLarge,
-                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
-                            textAlign = TextAlign.Center,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
+        options.forEachIndexed { index, option ->
+            val isSelected = option == selected
+            SegmentedButton(
+                selected = isSelected,
+                onClick = { onSelect(option) },
+                shape = SegmentedButtonDefaults.itemShape(index = index, count = options.size),
+                border = BorderStroke(1.dp, tokens.outline),
+                colors = SegmentedButtonDefaults.colors(
+                    activeContainerColor = tokens.accentContainer,
+                    activeContentColor = tokens.accent,
+                    activeBorderColor = tokens.outline,
+                    inactiveContainerColor = Color.Transparent,
+                    inactiveContentColor = tokens.onSurfaceVariant,
+                    inactiveBorderColor = tokens.outline,
+                ),
+                icon = {},
+            ) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(Spacing.xs, Alignment.CenterHorizontally),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    icon?.let { getIcon ->
+                        Icon(
+                            imageVector = getIcon(option),
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp),
                         )
                     }
+                    Text(
+                        text = label(option),
+                        style = DektaText.supporting,
+                        fontWeight = if (isSelected) FontWeight.Medium else FontWeight.Normal,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                 }
             }
         }
@@ -737,37 +589,34 @@ fun DektaSwitchRow(
     onCheckedChange: (Boolean) -> Unit,
     modifier: Modifier = Modifier,
     subtitle: String? = null,
-    horizontalPadding: Dp = 14.dp,
+    horizontalPadding: Dp = Spacing.lg,
 ) {
-    val (interaction, pressScale) = rememberLiquidPress()
+    val tokens = LocalDektaColors.current
+    val interaction = remember { MutableInteractionSource() }
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .graphicsLayer {
-                scaleX = pressScale.value
-                scaleY = pressScale.value
-            }
-            .clip(MaterialTheme.shapes.medium)
+            .heightIn(min = if (subtitle != null) Spacing.rowMinHeightWithSupporting else Spacing.rowMinHeight)
             .clickable(
                 interactionSource = interaction,
                 indication = ripple(),
                 role = Role.Switch,
             ) { onCheckedChange(!checked) }
-            .padding(horizontal = horizontalPadding, vertical = 13.dp),
-        horizontalArrangement = Arrangement.spacedBy(16.dp),
+            .padding(horizontal = horizontalPadding, vertical = Spacing.md),
+        horizontalArrangement = Arrangement.spacedBy(Spacing.lg),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(
                 text = label,
-                style = MaterialTheme.typography.bodyLarge,
-                color = MaterialTheme.colorScheme.onSurface,
+                style = DektaText.rowTitle,
+                color = tokens.onSurface,
             )
             if (subtitle != null) {
                 Text(
                     text = subtitle,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    style = DektaText.supporting,
+                    color = tokens.onSurfaceVariant,
                 )
             }
         }
@@ -775,9 +624,12 @@ fun DektaSwitchRow(
             checked = checked,
             onCheckedChange = null,
             colors = SwitchDefaults.colors(
+                checkedThumbColor = tokens.onAccent,
+                checkedTrackColor = tokens.accent,
+                checkedBorderColor = Color.Transparent,
                 uncheckedBorderColor = Color.Transparent,
-                uncheckedTrackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
-                uncheckedThumbColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                uncheckedTrackColor = tokens.outline,
+                uncheckedThumbColor = tokens.surface,
             ),
         )
     }

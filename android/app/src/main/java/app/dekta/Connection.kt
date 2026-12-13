@@ -15,11 +15,12 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.callbackFlow
-import kotlinx.coroutines.flow.MutableSharedFlow
-import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.selects.select
@@ -67,6 +68,7 @@ private data class Dial(
 }
 
 private class Rejected(val reason: String) : IOException(reason)
+private class HostDisconnected(val reason: String) : IOException(reason)
 private class WrongCertificate : CertificateException("PC identity changed")
 
 private class PinnedCertificate(hex: String) : X509TrustManager {
@@ -101,10 +103,10 @@ class Connection(private val context: Context) {
     private var lastStatsAt = 0L
 
     /** One shared, capped trend per meter widget: no duplicate sampling and no reset when a tile scrolls away. */
-    private val histories = mutableMapOf<Widget, androidx.compose.runtime.snapshots.SnapshotStateList<Float>>()
-
-    fun history(widget: Widget): List<Float> =
-        histories.getOrPut(widget) { androidx.compose.runtime.mutableStateListOf() }
+    private val _histories = MutableStateFlow<Map<Widget, List<Float>>>(emptyMap())
+    val histories = _histories.asStateFlow()
+    private val _gpuVramHistory = MutableStateFlow<List<Float>>(emptyList())
+    val gpuVramHistory = _gpuVramHistory.asStateFlow()
 
     fun setStatsInterval(ms: Long) {
         statsMinIntervalMs = ms
@@ -123,27 +125,38 @@ class Connection(private val context: Context) {
     private var lastSlider = 0L
     private val retrySoon = Channel<Unit>(Channel.CONFLATED)
 
+    private fun appendHistory(existing: List<Float>, value: Float): List<Float> =
+        (if (existing.size >= 72) existing.drop(existing.size - 71) else existing) + value.coerceIn(0f, 1f)
+
     private fun recordHistory(event: Event.Stats) {
-        fun add(widget: Widget, value: Float?) {
-            if (value == null) return
-            val list = histories.getOrPut(widget) { androidx.compose.runtime.mutableStateListOf() }
-            list.add(value.coerceIn(0f, 1f))
-            while (list.size > 72) list.removeAt(0)
+        _histories.update { current ->
+            val next = current.toMutableMap()
+            fun add(widget: Widget, value: Float?) {
+                if (value == null) return
+                next[widget] = appendHistory(next[widget].orEmpty(), value)
+            }
+            add(Widget.CPU, event.cpu)
+            add(Widget.RAM, event.ram)
+            add(Widget.GPU, event.gpu)
+            if (event.diskTotalBytes > 0) {
+                val used = (event.diskTotalBytes - event.diskFreeBytes).coerceAtLeast(0L)
+                add(Widget.Disk, (used.toDouble() / event.diskTotalBytes).toFloat())
+            }
+            val totalBps = (event.rxBps + event.txBps).coerceAtLeast(0L)
+            val netNormalized = (kotlin.math.ln(1.0 + totalBps / 1024.0) / kotlin.math.ln(1.0 + 125_000.0)).toFloat()
+            add(Widget.Network, netNormalized)
+            next
         }
-        add(Widget.CPU, event.cpu)
-        add(Widget.RAM, event.ram)
-        add(Widget.GPU, event.gpu)
-        if (event.diskTotalBytes > 0) {
-            val used = (event.diskTotalBytes - event.diskFreeBytes).coerceAtLeast(0L)
-            add(Widget.Disk, (used.toDouble() / event.diskTotalBytes).toFloat())
+        gpuVramFraction(event)?.let { vram ->
+            _gpuVramHistory.update { existing -> appendHistory(existing, vram) }
         }
-        val totalBps = (event.rxBps + event.txBps).coerceAtLeast(0L)
-        val netNormalized = (kotlin.math.ln(1.0 + totalBps / 1024.0) / kotlin.math.ln(1.0 + 125_000.0)).toFloat()
-        add(Widget.Network, netNormalized)
     }
 
     fun reset(clearHistory: Boolean = true) {
-        if (clearHistory) histories.values.forEach { it.clear() }
+        if (clearHistory) {
+            _histories.value = emptyMap()
+            _gpuVramHistory.value = emptyList()
+        }
         _link.value = Link()
         _audio.value = Event.State()
         _stats.value = Event.Stats()
@@ -162,6 +175,10 @@ class Connection(private val context: Context) {
         if (!send(Request.Press(id, action))) return false
         return send(Request.Release(id))
     }
+
+    fun sendPress(id: String, action: Action): Boolean = send(Request.Press(id, action))
+
+    fun sendRelease(id: String): Boolean = send(Request.Release(id))
 
     fun slider(id: String, action: Action, value: Float, final: Boolean) {
         val now = SystemClock.elapsedRealtime()
@@ -220,9 +237,10 @@ class Connection(private val context: Context) {
         var lastGood: Endpoint? = null
         var approved = !attemptingPair
         var wait = 300L
+        var disconnectReason: String? = null
         try {
             while (isActive) {
-                _link.value = Link(LinkStatus.Connecting)
+                _link.value = Link(LinkStatus.Connecting, problem = disconnectReason)
                 val discoveredEndpoints = discovered.value
                 val candidates = (listOfNotNull(lastGood) + discoveredEndpoints +
                     Endpoint("127.0.0.1", knownPair.port) +
@@ -236,6 +254,7 @@ class Connection(private val context: Context) {
                             val endpoint = dial.endpoint
                             lastGood = dial.endpoint
                             wait = 300L
+                            disconnectReason = null
                             val updated = knownPair.copy(
                                 port = endpoint.port,
                                 addresses = if (endpoint.loopback) knownPair.addresses else
@@ -250,6 +269,8 @@ class Connection(private val context: Context) {
                     } finally {
                         dial.close()
                     }
+                } catch (disconnected: HostDisconnected) {
+                    disconnectReason = disconnected.reason
                 } catch (rejected: Rejected) {
                     _link.value = Link(problem = rejected.reason)
                     return@coroutineScope rejected.reason
@@ -265,7 +286,7 @@ class Connection(private val context: Context) {
                     _link.value = Link(problem = message)
                     return@coroutineScope message
                 }
-                _link.value = Link(problem = if (certificateMismatch) "PC identity changed" else null)
+                _link.value = Link(problem = if (certificateMismatch) "PC identity changed" else disconnectReason)
                 val changed = withTimeoutOrNull(wait + Random.nextLong(100L)) { retrySoon.receive(); true } ?: false
                 wait = if (changed) 300L else (wait * 2).coerceAtMost(8_000)
             }
@@ -363,7 +384,10 @@ class Connection(private val context: Context) {
                 _link.value = Link(LinkStatus.Waiting)
                 first = withTimeout(122_000) { incoming.receive() }
             }
-            if (first is Event.Error) throw Rejected(first.message)
+            if (first is Event.Error) {
+                if (first.code == "host_disconnected") throw HostDisconnected(first.message)
+                throw Rejected(first.message)
+            }
             if (first !is Event.Welcome || first.hostId != pairing.hostId) throw Rejected("PC identity changed")
             socket = webSocket
             _link.value = Link(LinkStatus.Online)
@@ -377,17 +401,28 @@ class Connection(private val context: Context) {
                 when (event) {
                     is Event.State -> _audio.value = event
                     is Event.Stats -> {
+                        val prev = _stats.value
+                        val merged = event.copy(
+                            cpuBrand = event.cpuBrand.ifEmpty { prev.cpuBrand },
+                            disks = event.disks.ifEmpty { prev.disks },
+                        )
                         val now = android.os.SystemClock.elapsedRealtime()
                         if (now - lastStatsAt >= statsMinIntervalMs) {
                             lastStatsAt = now
-                            _stats.value = event
-                            recordHistory(event)
+                            _stats.value = merged
+                            recordHistory(merged)
+                        } else if (event.cpuBrand.isNotEmpty() || event.disks.isNotEmpty()) {
+                            _stats.value = prev.copy(
+                                cpuBrand = merged.cpuBrand,
+                                disks = merged.disks,
+                            )
                         }
                     }
                     is Event.NowPlaying -> _media.value = event
                     is Event.ForegroundApp -> _foreground.value = event.name
                     is Event.ActionApplied -> _actionFeedback.tryEmit(event)
                     is Event.Error -> {
+                        if (event.code == "host_disconnected") throw HostDisconnected(event.message)
                         if (event.code in terminalErrors) throw Rejected(event.message)
                         _actionFeedback.tryEmit(event)
                         _actionError.value = event
@@ -406,8 +441,76 @@ class Connection(private val context: Context) {
         }
     }
 
-    private companion object {
-        val terminalErrors = setOf("unauthorized", "pairing_denied", "pairing_expired", "revoked")
+    companion object {
+        private val terminalErrors = setOf("unauthorized", "pairing_denied", "pairing_expired", "revoked")
+
+        /** Creates a sample-populated Connection for programmatic widget previews when offline. */
+        fun preview(context: Context): Connection = Connection(context).apply {
+            _link.value = Link(status = LinkStatus.Online)
+            _audio.value = Event.State(
+                volume = 0.68f,
+                muted = false,
+                micVolume = 0.80f,
+                micMuted = false,
+            )
+            _stats.value = Event.Stats(
+                cpu = 0.34f,
+                ram = 0.62f,
+                gpu = 0.24f,
+                cpuTempC = 61f,
+                gpuTempC = 54f,
+                rxBps = 2_450_000L,
+                txBps = 410_000L,
+                ramUsedBytes = 20_000_000_000L,
+                ramTotalBytes = 32_000_000_000L,
+                cpuMhz = 4200,
+                diskFreeBytes = 180_000_000_000L,
+                diskTotalBytes = 500_000_000_000L,
+                uptimeSecs = 15_420L,
+                sessionRxBytes = 85_000_000L,
+                sessionTxBytes = 14_000_000L,
+                cpuCores = 16,
+                cpuBrand = "AMD Ryzen 7",
+                gpuEngine = "3D",
+                gpuAdapters = listOf(
+                    Event.GpuAdapterStats(
+                        name = "NVIDIA GeForce RTX 4070",
+                        dedicatedTotalBytes = 12_884_901_888L,
+                        dedicatedUsedBytes = 4_831_838_208L,
+                        usage = 0.24f,
+                    ),
+                ),
+                disks = listOf(
+                    Event.DiskInfo(
+                        mount = "C:",
+                        name = "Windows",
+                        freeBytes = 180_000_000_000L,
+                        totalBytes = 500_000_000_000L,
+                        kind = "NVMe",
+                        fileSystem = "NTFS",
+                    ),
+                ),
+            )
+            _media.value = Event.NowPlaying(
+                title = "Midnight City",
+                artist = "M83",
+                playing = true,
+            )
+            val cpuSample = listOf(0.24f, 0.28f, 0.31f, 0.29f, 0.38f, 0.42f, 0.36f, 0.33f, 0.35f, 0.34f)
+            val ramSample = listOf(0.58f, 0.59f, 0.60f, 0.60f, 0.61f, 0.61f, 0.62f, 0.62f, 0.62f, 0.62f)
+            val gpuSample = listOf(0.16f, 0.20f, 0.22f, 0.19f, 0.26f, 0.28f, 0.25f, 0.23f, 0.24f, 0.24f)
+            val diskSample = listOf(0.64f, 0.64f, 0.64f, 0.64f, 0.64f, 0.64f, 0.64f, 0.64f, 0.64f, 0.64f)
+            val netSample = listOf(0.18f, 0.24f, 0.42f, 0.35f, 0.56f, 0.48f, 0.39f, 0.44f, 0.52f, 0.46f)
+            val gpuVramSample = listOf(0.32f, 0.33f, 0.34f, 0.34f, 0.36f, 0.37f, 0.37f, 0.38f, 0.38f, 0.375f)
+            _histories.value = mapOf(
+                Widget.CPU to cpuSample,
+                Widget.RAM to ramSample,
+                Widget.GPU to gpuSample,
+                Widget.Disk to diskSample,
+                Widget.Network to netSample,
+            )
+            _gpuVramHistory.value = gpuVramSample
+        }
     }
 }
 

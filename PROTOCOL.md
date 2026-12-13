@@ -42,7 +42,7 @@ Each object has a string `kind` plus the fields below. Volume values are normali
 | `app_volume` | Same as `volume` with `app`, a case-insensitive executable basename, up to 260 characters. Applies to matching sessions on the current output. |
 | `mic_mute` | Toggles the default input endpoint mute. |
 | `output` | `device`: active endpoint ID from `state.outputs`, up to 512 characters. Sets all Windows output roles. |
-| `command` | `program`: executable path or name up to 2,048 characters, `args`: array of at most 32 strings of at most 2,048 characters each. Direct process launch using the Windows host account. To run a script, specify its interpreter and arguments. |
+| `command` | `program`: executable path or name up to 2,048 characters, `args`: array of at most 32 strings of at most 2,048 characters each, optional `cwd`: working directory path up to 2,048 characters. Direct process launch using the Windows host account. To run a script, specify its interpreter and arguments. |
 | `window` | `operation`: `minimize`, `maximize`, `restore`, `close`. Applies to the foreground window. |
 | `power` | `operation`: `lock` or `sleep`. |
 | `sequence` | `steps`: 1–32 action objects, no nested sequences. Total delay at most 30 seconds. Stops at the first failed step, or if the device is disconnected, revoked or paused. |
@@ -64,3 +64,9 @@ Navigation is local to the Android deck. Toggles bind to actual host state when 
 | `error` | `code`: stable machine-readable string, `message`: short user-facing text, `id`: optional interaction ID. |
 
 Error codes are `bad_message`, `unauthorized`, `pairing_denied`, `pairing_expired`, `revoked`, `paused`, `rate_limit`, `busy`, `invalid_action`, and `action_failed`. Authentication errors terminate the connection. Once authenticated, the phone may request a snapshot at any time. State, media and foreground are sent on changes and after a state request. Stats update approximately once per second while a phone is connected. WebSocket ping/pong keeps idle sessions alive. The Android app retries transient disconnects with bounded exponential backoff and does not replay actions after reconnecting.
+
+One host can serve multiple authenticated clients at once. Each phone pairs independently and receives the same host telemetry. Interaction IDs are scoped to each connection. On orderly host exit, the host sends `error` with code `host_disconnected` before closing each authenticated connection. Clients treat this as transient and retain their pairing for reconnecting.
+
+The optional `stats` fields `cpu_temp_c` and `gpu_temp_c` report sensor temperatures in degrees Celsius. The host omits either field when it has no valid reading.
+
+Performance detail fields in `stats` are optional. `cpu_detail` includes `physical_cores`, `logical_usage` (one fraction in [0, 1] per logical processor), and the system-wide `processes`, `threads`, and `handles` counts. `ram_detail` includes `available_bytes`, `system_cache_bytes`, `commit_used_bytes`, `commit_limit_bytes`, `commit_peak_bytes`, `paged_pool_bytes`, and `nonpaged_pool_bytes`. Each item in `gpu_adapters` contains the adapter name, dedicated and shared memory totals and usages in bytes, the adapter's `usage` fraction, and `engines` containing engine names and usage fractions. Unavailable GPU usage readings are null. GPU memory usage is sampled at the adapter level.

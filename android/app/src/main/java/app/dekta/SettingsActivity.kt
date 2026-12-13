@@ -8,37 +8,26 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.scaleIn
-import androidx.compose.animation.shrinkVertically
-import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.togetherWith
-import androidx.compose.foundation.clickable
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.rounded.*
+import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.automirrored.outlined.Label
+import androidx.compose.material.icons.automirrored.outlined.VolumeUp
+import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -67,7 +56,7 @@ class SettingsActivity : DektaActivity() {
                 ThemeMode.Light -> false
             }
             SideEffect {
-                applyDisplayPreferences(darkTheme, preferences.immersive, preferences.allowPortrait)
+                applyDisplayPreferences(darkTheme, preferences.immersive, local?.preferences?.allowPortrait)
             }
 
             DektaTheme(
@@ -85,7 +74,7 @@ class SettingsActivity : DektaActivity() {
                         )
                     }
                     SettingsScreen(model, deck, link, { close(false) }, { close(true) })
-                } ?: Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.surface) {}
+                } ?: Surface(Modifier.fillMaxSize(), color = LocalDektaColors.current.background) {}
             }
         }
     }
@@ -94,44 +83,10 @@ class SettingsActivity : DektaActivity() {
 }
 
 private enum class SettingsTab(val label: String, val glyph: ImageVector) {
-    General("General", Icons.Rounded.Tune),
-    Display("Display", Icons.Rounded.Brightness6),
-    Deck("Deck", Icons.Rounded.Dashboard),
-    PC("PC", Icons.Rounded.Monitor),
-}
-
-@Composable
-private fun SettingsGroup(
-    title: String? = null,
-    content: @Composable ColumnScope.() -> Unit,
-) {
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        if (title != null) {
-            Text(
-                text = title,
-                style = MaterialTheme.typography.labelLarge,
-                color = MaterialTheme.colorScheme.primary,
-                fontWeight = FontWeight.SemiBold,
-                modifier = Modifier.padding(horizontal = 4.dp),
-            )
-        }
-        Surface(
-            shape = MaterialTheme.shapes.large,
-            color = MaterialTheme.colorScheme.surfaceContainerHigh,
-            modifier = Modifier.fillMaxWidth(),
-        ) {
-            Column(Modifier.padding(horizontal = 4.dp, vertical = 4.dp), content = content)
-        }
-    }
-}
-
-@Composable
-private fun GroupDivider() {
-    HorizontalDivider(
-        modifier = Modifier.padding(horizontal = 14.dp),
-        thickness = 0.5.dp,
-        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f),
-    )
+    General("General", Icons.Outlined.Tune),
+    Display("Display", Icons.Outlined.Brightness6),
+    Deck("Deck", Icons.Outlined.Dashboard),
+    PC("PC", Icons.Outlined.Monitor),
 }
 
 @Composable
@@ -142,13 +97,17 @@ private fun SettingsScreen(
     close: () -> Unit,
     pair: () -> Unit,
 ) {
+    val tokens = LocalDektaColors.current
     var selected by rememberSaveable { mutableStateOf(SettingsTab.General) }
     var confirmImport by rememberSaveable { mutableStateOf(false) }
+    var importMerge by rememberSaveable { mutableStateOf(false) }
     var forgetHostId by rememberSaveable { mutableStateOf<String?>(null) }
     var renameHostId by rememberSaveable { mutableStateOf<String?>(null) }
     var renameText by rememberSaveable { mutableStateOf("") }
     val export = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { it?.let(model::exportTo) }
-    val import = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { it?.let(model::importFrom) }
+    val import = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        uri?.let { model.importFrom(it, merge = importMerge) }
+    }
     val motion = rememberMotionEnabled()
 
     val snackbarHostState = remember { SnackbarHostState() }
@@ -164,14 +123,14 @@ private fun SettingsScreen(
     }
 
     Scaffold(
-        containerColor = MaterialTheme.colorScheme.surface,
+        containerColor = tokens.background,
         snackbarHost = {
             SnackbarHost(snackbarHostState) { data ->
                 Snackbar(
                     snackbarData = data,
-                    shape = CircleShape,
-                    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                    contentColor = MaterialTheme.colorScheme.onSurface,
+                    shape = RoundedCornerShape(DektaRadii.control),
+                    containerColor = tokens.surface,
+                    contentColor = tokens.onSurface,
                 )
             }
         },
@@ -181,643 +140,463 @@ private fun SettingsScreen(
                 .fillMaxSize()
                 .padding(innerPadding)
                 .windowInsetsPadding(WindowInsets.displayCutout)
-                .padding(12.dp),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                .padding(start = 0.dp, end = pageHorizontalPadding(), top = Spacing.lg, bottom = Spacing.lg),
+            horizontalArrangement = Arrangement.spacedBy(Spacing.lg),
         ) {
             NavigationRail(
-                containerColor = MaterialTheme.colorScheme.surface,
+                containerColor = tokens.background,
                 header = {
-                    IconButton(
+                    IconAction(
+                        icon = Icons.AutoMirrored.Outlined.ArrowBack,
+                        contentDescription = "Back",
                         onClick = close,
-                        modifier = Modifier.padding(top = 6.dp),
-                    ) {
-                        Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Back")
-                    }
+                    )
                 },
                 modifier = Modifier.fillMaxHeight(),
             ) {
                 Column(
                     modifier = Modifier.verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalArrangement = Arrangement.spacedBy(Spacing.xs),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
                     SettingsTab.entries.forEach { tab ->
+                        val isSelected = selected == tab
                         NavigationRailItem(
-                            selected = selected == tab,
+                            selected = isSelected,
                             onClick = {
                                 selected = tab
                                 forgetHostId = null
                                 renameHostId = null
                                 confirmImport = false
                             },
-                            icon = { Icon(tab.glyph, null) },
-                            label = { Text(tab.label, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                            icon = { Icon(tab.glyph, null, modifier = Modifier.size(24.dp)) },
+                            label = {
+                                Text(
+                                    text = tab.label,
+                                    style = DektaText.caption,
+                                    color = if (isSelected) tokens.onSurface else tokens.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            },
+                            colors = NavigationRailItemDefaults.colors(
+                                indicatorColor = tokens.accentContainer,
+                                selectedIconColor = tokens.accent,
+                                selectedTextColor = tokens.onSurface,
+                                unselectedIconColor = tokens.onSurfaceVariant,
+                                unselectedTextColor = tokens.onSurfaceVariant,
+                            ),
                         )
                     }
                 }
             }
 
-            Surface(
+            AnimatedContent(
+                targetState = selected,
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxHeight(),
-                shape = RoundedCornerShape(28.dp),
-                color = MaterialTheme.colorScheme.surfaceContainerLow,
-            ) {
-                AnimatedContent(
-                    targetState = selected,
-                    transitionSpec = {
-                        if (motion) {
-                            (fadeIn(tween(200, delayMillis = 30)) +
-                                slideInVertically(tween(220)) { it / 20 } +
-                                scaleIn(tween(220), initialScale = 0.98f)) togetherWith
-                                fadeOut(tween(110))
-                        } else {
-                            fadeIn(tween(0)) togetherWith fadeOut(tween(0))
-                        }
-                    },
-                    label = "Settings tab",
-                ) { tab ->
-                    Column(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .verticalScroll(rememberScrollState())
-                            .padding(horizontal = 20.dp, vertical = 16.dp),
-                        verticalArrangement = Arrangement.spacedBy(16.dp),
-                    ) {
-                        Text(
-                            text = when (tab) {
-                                SettingsTab.Deck -> "Deck files"
-                                else -> tab.label
-                            },
-                            style = MaterialTheme.typography.headlineSmall,
-                            fontWeight = FontWeight.SemiBold,
-                            color = MaterialTheme.colorScheme.onSurface,
-                        )
-                        when (tab) {
-                            SettingsTab.General -> {
-                                SettingsGroup("Touch and sound") {
-                                    DektaSwitchRow(
-                                        label = "Haptic feedback",
-                                        subtitle = "Vibrate when pressing deck tiles",
-                                        checked = deck.preferences.haptics,
-                                        onCheckedChange = { value -> model.settings { it.copy(haptics = value) } },
-                                    )
-                                    AnimatedVisibility(
-                                        visible = deck.preferences.haptics,
-                                        enter = expandVertically() + fadeIn(),
-                                        exit = shrinkVertically() + fadeOut(),
-                                    ) {
-                                        Column {
-                                            GroupDivider()
-                                            Column(
-                                                Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-                                                verticalArrangement = Arrangement.spacedBy(10.dp),
-                                            ) {
-                                                Text(
-                                                    text = "Haptic strength",
-                                                    style = MaterialTheme.typography.bodyMedium,
-                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                )
+                transitionSpec = {
+                    if (motion) {
+                        fadeIn(tween(180)) togetherWith fadeOut(tween(120))
+                    } else {
+                        fadeIn(tween(0)) togetherWith fadeOut(tween(0))
+                    }
+                },
+                label = "Settings tab",
+            ) { tab ->
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .verticalScroll(rememberScrollState())
+                        .padding(bottom = Spacing.xl),
+                ) {
+                    Text(
+                        text = when (tab) {
+                            SettingsTab.Deck -> "Deck files"
+                            else -> tab.label
+                        },
+                        style = DektaText.pageTitle,
+                        color = tokens.onSurface,
+                        modifier = Modifier.padding(bottom = Spacing.lg),
+                    )
+                    when (tab) {
+                        SettingsTab.General -> {
+                            SectionLabel("Touch and sound", topPadding = 0.dp)
+                            SettingsGroup {
+                                switchRow(
+                                    title = "Haptic feedback",
+                                    supporting = "Vibrate when pressing deck tiles",
+                                    icon = Icons.Outlined.Vibration,
+                                    checked = deck.preferences.haptics,
+                                    onCheckedChange = { value -> model.settings { it.copy(haptics = value) } },
+                                )
+                                if (deck.preferences.haptics) {
+                                    item { shape ->
+                                        SettingsRow(
+                                            title = "Haptic strength",
+                                            icon = Icons.Outlined.TouchApp,
+                                            shape = shape,
+                                            trailing = {
                                                 DektaSegmentedControl(
                                                     options = HapticStrength.entries,
                                                     selected = deck.preferences.hapticStrength,
                                                     label = HapticStrength::label,
                                                     onSelect = { value -> model.settings { it.copy(hapticStrength = value) } },
+                                                    modifier = Modifier.width(220.dp),
                                                 )
-                                            }
-                                        }
+                                            },
+                                        )
                                     }
-                                    GroupDivider()
-                                    DektaSwitchRow(
-                                        label = "Click sound",
-                                        subtitle = "Play a system click sound on tile press",
-                                        checked = deck.preferences.sound,
-                                        onCheckedChange = { value -> model.settings { it.copy(sound = value) } },
-                                    )
                                 }
-                                SettingsGroup("Behavior") {
-                                    DektaSwitchRow(
-                                        label = "Auto-switch profiles",
-                                        subtitle = "Follow the active window on your PC",
-                                        checked = deck.preferences.autoSwitchProfile,
-                                        onCheckedChange = { value -> model.settings { it.copy(autoSwitchProfile = value) } },
-                                    )
-                                    GroupDivider()
-                                    DektaSwitchRow(
-                                        label = "Confirm power actions",
-                                        subtitle = "Ask before locking or sleeping your PC",
-                                        checked = deck.preferences.confirmPower,
-                                        onCheckedChange = { value -> model.settings { it.copy(confirmPower = value) } },
-                                    )
-                                    GroupDivider()
-                                    DektaSwitchRow(
-                                        label = "Lock layout",
-                                        subtitle = "Prevent moving or editing deck tiles",
-                                        checked = deck.preferences.lockLayout,
-                                        onCheckedChange = { value -> model.settings { it.copy(lockLayout = value) } },
-                                    )
-                                    GroupDivider()
-                                    DektaSwitchRow(
-                                        label = "Long-press to edit",
-                                        subtitle = "Enter edit mode by long-pressing a deck tile",
-                                        checked = deck.preferences.longPressToEdit,
-                                        onCheckedChange = { value -> model.settings { it.copy(longPressToEdit = value) } },
-                                    )
-                                    GroupDivider()
-                                    DektaSwitchRow(
-                                        label = "Now Playing opens detail",
-                                        subtitle = "Tap Now Playing tile for full controls instead of play/pause",
-                                        checked = deck.preferences.nowPlayingTapOpensDetail,
-                                        onCheckedChange = { value -> model.settings { it.copy(nowPlayingTapOpensDetail = value) } },
+                                switchRow(
+                                    title = "Click sound",
+                                    supporting = "Play a system click sound on tile press",
+                                    icon = Icons.AutoMirrored.Outlined.VolumeUp,
+                                    checked = deck.preferences.sound,
+                                    onCheckedChange = { value -> model.settings { it.copy(sound = value) } },
+                                )
+                            }
+
+                            SectionLabel("Behavior")
+                            SettingsGroup {
+                                switchRow(
+                                    title = "Auto-switch profiles",
+                                    supporting = "Follow the active window on your PC",
+                                    icon = Icons.Outlined.AutoAwesomeMotion,
+                                    checked = deck.preferences.autoSwitchProfile,
+                                    onCheckedChange = { value -> model.settings { it.copy(autoSwitchProfile = value) } },
+                                )
+                                switchRow(
+                                    title = "Confirm power actions",
+                                    supporting = "Ask before locking or sleeping your PC",
+                                    icon = Icons.Outlined.PowerSettingsNew,
+                                    checked = deck.preferences.confirmPower,
+                                    onCheckedChange = { value -> model.settings { it.copy(confirmPower = value) } },
+                                )
+                                switchRow(
+                                    title = "Lock layout",
+                                    supporting = "Prevent moving or editing deck tiles",
+                                    icon = Icons.Outlined.Lock,
+                                    checked = deck.preferences.lockLayout,
+                                    onCheckedChange = { value -> model.settings { it.copy(lockLayout = value) } },
+                                )
+                                switchRow(
+                                    title = "Long-press to edit",
+                                    supporting = "Enter edit mode by long-pressing a deck tile",
+                                    icon = Icons.Outlined.Edit,
+                                    checked = deck.preferences.longPressToEdit,
+                                    onCheckedChange = { value -> model.settings { it.copy(longPressToEdit = value) } },
+                                )
+                                switchRow(
+                                    title = "Now Playing opens detail",
+                                    supporting = "Tap Now Playing tile for full controls instead of play/pause",
+                                    icon = Icons.Outlined.MusicNote,
+                                    checked = deck.preferences.nowPlayingTapOpensDetail,
+                                    onCheckedChange = { value -> model.settings { it.copy(nowPlayingTapOpensDetail = value) } },
+                                )
+                            }
+                        }
+
+                        SettingsTab.Display -> {
+                            SectionLabel("Live updates", topPadding = 0.dp)
+                            SettingsGroup {
+                                item { shape ->
+                                    SettingsRow(
+                                        title = "Stats refresh rate",
+                                        icon = Icons.Outlined.Speed,
+                                        shape = shape,
+                                        trailing = {
+                                            DektaSegmentedControl(
+                                                options = UpdateRate.entries,
+                                                selected = deck.preferences.updateRate,
+                                                label = UpdateRate::label,
+                                                onSelect = { rate -> model.settings { it.copy(updateRate = rate) } },
+                                                modifier = Modifier.width(260.dp),
+                                            )
+                                        },
                                     )
                                 }
                             }
-                            SettingsTab.Display -> {
-                                SettingsGroup("Live updates") {
-                                    Column(
-                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-                                        verticalArrangement = Arrangement.spacedBy(10.dp),
-                                    ) {
-                                        Text(
-                                            text = "Stats refresh rate",
-                                            style = MaterialTheme.typography.bodyLarge,
-                                            color = MaterialTheme.colorScheme.onSurface,
-                                        )
-                                        DektaSegmentedControl(
-                                            options = UpdateRate.entries,
-                                            selected = deck.preferences.updateRate,
-                                            label = UpdateRate::label,
-                                            icon = { Icons.Rounded.Speed },
-                                            onSelect = { rate -> model.settings { it.copy(updateRate = rate) } },
-                                            modifier = Modifier.fillMaxWidth(),
-                                        )
-                                    }
-                                }
-                                SettingsGroup("Appearance") {
-                                    Column(
-                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-                                        verticalArrangement = Arrangement.spacedBy(10.dp),
-                                    ) {
-                                        Text(
-                                            text = "Theme",
-                                            style = MaterialTheme.typography.bodyLarge,
-                                            color = MaterialTheme.colorScheme.onSurface,
-                                        )
-                                        DektaSegmentedControl(
-                                            options = ThemeMode.entries,
-                                            selected = deck.preferences.theme,
-                                            label = ThemeMode::label,
-                                            icon = { mode ->
-                                                when (mode) {
-                                                    ThemeMode.System -> Icons.Rounded.BrightnessAuto
-                                                    ThemeMode.Dark -> Icons.Rounded.DarkMode
-                                                    ThemeMode.Light -> Icons.Rounded.LightMode
-                                                }
-                                            },
-                                            onSelect = { mode -> model.settings { it.copy(theme = mode) } },
-                                            modifier = Modifier.fillMaxWidth(),
-                                        )
-                                    }
-                                    if (Build.VERSION.SDK_INT >= 31) {
-                                        GroupDivider()
-                                        DektaSwitchRow(
-                                            label = "Dynamic color",
-                                            subtitle = "Match your system wallpaper palette",
-                                            checked = deck.preferences.dynamicColor,
-                                            onCheckedChange = { value -> model.settings { it.copy(dynamicColor = value) } },
-                                        )
-                                    }
-                                    GroupDivider()
-                                    DektaSwitchRow(
-                                        label = "Pure black background",
-                                        subtitle = "Use true black OLED surfaces in dark mode",
-                                        checked = deck.preferences.oledBlack,
-                                        onCheckedChange = { value -> model.settings { it.copy(oledBlack = value) } },
+
+                            SectionLabel("Appearance")
+                            SettingsGroup {
+                                item { shape ->
+                                    SettingsRow(
+                                        title = "Theme",
+                                        icon = Icons.Outlined.Palette,
+                                        shape = shape,
+                                        trailing = {
+                                            DektaSegmentedControl(
+                                                options = ThemeMode.entries,
+                                                selected = deck.preferences.theme,
+                                                label = ThemeMode::label,
+                                                onSelect = { mode -> model.settings { it.copy(theme = mode) } },
+                                                modifier = Modifier.width(260.dp),
+                                            )
+                                        },
                                     )
                                 }
-                                SettingsGroup("Layout and motion") {
-                                    Column(
-                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-                                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                                if (Build.VERSION.SDK_INT >= 31) {
+                                    switchRow(
+                                        title = "Dynamic color",
+                                        supporting = "Match your system wallpaper palette",
+                                        icon = Icons.Outlined.ColorLens,
+                                        checked = deck.preferences.dynamicColor,
+                                        onCheckedChange = { value -> model.settings { it.copy(dynamicColor = value) } },
+                                    )
+                                }
+                                switchRow(
+                                    title = "Pure black background",
+                                    supporting = "Use true black OLED surfaces in dark mode",
+                                    icon = Icons.Outlined.DarkMode,
+                                    checked = deck.preferences.oledBlack,
+                                    onCheckedChange = { value -> model.settings { it.copy(oledBlack = value) } },
+                                )
+                            }
+
+                            SectionLabel("Layout and motion")
+                            SettingsGroup {
+                                item { shape ->
+                                    SettingsRow(
+                                        title = "Grid density",
+                                        icon = Icons.Outlined.GridView,
+                                        shape = shape,
+                                        trailing = {
+                                            DektaSegmentedControl(
+                                                options = GridDensity.entries,
+                                                selected = deck.preferences.gridDensity,
+                                                label = GridDensity::label,
+                                                onSelect = { density -> model.settings { it.copy(gridDensity = density) } },
+                                                modifier = Modifier.width(260.dp),
+                                            )
+                                        },
+                                    )
+                                }
+                                item { shape ->
+                                    Surface(
+                                        shape = shape,
+                                        color = tokens.surface,
+                                        tonalElevation = 0.dp,
+                                        shadowElevation = 0.dp,
+                                        modifier = Modifier.fillMaxWidth(),
                                     ) {
-                                        Text(
-                                            text = "Grid density",
-                                            style = MaterialTheme.typography.bodyLarge,
-                                            color = MaterialTheme.colorScheme.onSurface,
-                                        )
-                                        DektaSegmentedControl(
-                                            options = GridDensity.entries,
-                                            selected = deck.preferences.gridDensity,
-                                            label = GridDensity::label,
-                                            icon = { density ->
-                                                when (density) {
-                                                    GridDensity.Compact -> Icons.Rounded.GridOn
-                                                    GridDensity.Standard -> Icons.Rounded.GridView
-                                                    GridDensity.Large -> Icons.Rounded.ViewAgenda
-                                                }
-                                            },
-                                            onSelect = { density -> model.settings { it.copy(gridDensity = density) } },
-                                            modifier = Modifier.fillMaxWidth(),
-                                        )
-                                    }
-                                    GroupDivider()
-                                    Column(
-                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-                                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                                    ) {
-                                        Row(
-                                            Modifier.fillMaxWidth(),
-                                            horizontalArrangement = Arrangement.SpaceBetween,
-                                            verticalAlignment = Alignment.CenterVertically,
+                                        Column(
+                                            modifier = Modifier.padding(horizontal = Spacing.lg, vertical = Spacing.md),
+                                            verticalArrangement = Arrangement.spacedBy(Spacing.xs),
                                         ) {
-                                            Column(Modifier.weight(1f)) {
-                                                Text(
-                                                    text = "Tile corner radius",
-                                                    style = MaterialTheme.typography.bodyLarge,
-                                                    color = MaterialTheme.colorScheme.onSurface,
-                                                )
-                                                Text(
-                                                    text = "Roundness of tile corners",
-                                                    style = MaterialTheme.typography.bodySmall,
-                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                )
-                                            }
                                             Row(
-                                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.SpaceBetween,
                                                 verticalAlignment = Alignment.CenterVertically,
                                             ) {
-                                                val previewRadius = deck.preferences.tileCornerRadiusDp.coerceIn(6, 36).dp
-                                                Surface(
-                                                    shape = RoundedCornerShape(previewRadius.coerceAtMost(14.dp)),
-                                                    color = MaterialTheme.colorScheme.primaryContainer,
-                                                    modifier = Modifier.size(26.dp),
-                                                ) {}
+                                                Column(Modifier.weight(1f)) {
+                                                    Text("Tile corner radius", style = DektaText.rowTitle, color = tokens.onSurface)
+                                                    Text("Roundness of tile corners", style = DektaText.supporting, color = tokens.onSurfaceVariant)
+                                                }
                                                 Text(
                                                     text = "${deck.preferences.tileCornerRadiusDp} dp",
-                                                    style = MaterialTheme.typography.labelLarge,
-                                                    color = MaterialTheme.colorScheme.primary,
-                                                    fontWeight = FontWeight.SemiBold,
+                                                    style = DektaText.supporting.copy(fontFeatureSettings = "tnum"),
+                                                    color = tokens.onSurface,
                                                 )
                                             }
-                                        }
-                                        Slider(
-                                            value = deck.preferences.tileCornerRadiusDp.toFloat(),
-                                            onValueChange = { value ->
-                                                model.settings { it.copy(tileCornerRadiusDp = value.roundToInt().coerceIn(6, 36)) }
-                                            },
-                                            valueRange = 6f..36f,
-                                            colors = SliderDefaults.colors(
-                                                inactiveTrackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
-                                            ),
-                                        )
-                                    }
-                                    GroupDivider()
-                                    Column(
-                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-                                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                                    ) {
-                                        Row(
-                                            Modifier.fillMaxWidth(),
-                                            horizontalArrangement = Arrangement.SpaceBetween,
-                                            verticalAlignment = Alignment.CenterVertically,
-                                        ) {
-                                            Column(Modifier.weight(1f)) {
-                                                Text(
-                                                    text = "Tile gap",
-                                                    style = MaterialTheme.typography.bodyLarge,
-                                                    color = MaterialTheme.colorScheme.onSurface,
-                                                )
-                                                Text(
-                                                    text = "Spacing between tiles on the grid",
-                                                    style = MaterialTheme.typography.bodySmall,
-                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                )
-                                            }
-                                            Text(
-                                                text = "${deck.preferences.tileGapDp} dp",
-                                                style = MaterialTheme.typography.labelLarge,
-                                                color = MaterialTheme.colorScheme.primary,
-                                                fontWeight = FontWeight.SemiBold,
+                                            Slider(
+                                                value = deck.preferences.tileCornerRadiusDp.toFloat(),
+                                                onValueChange = { value ->
+                                                    model.settings { it.copy(tileCornerRadiusDp = value.roundToInt().coerceIn(6, 36)) }
+                                                },
+                                                valueRange = 6f..36f,
+                                                colors = SliderDefaults.colors(
+                                                    thumbColor = tokens.accent,
+                                                    activeTrackColor = tokens.accent,
+                                                    inactiveTrackColor = tokens.outline,
+                                                ),
                                             )
                                         }
-                                        Slider(
-                                            value = deck.preferences.tileGapDp.toFloat(),
-                                            onValueChange = { value ->
-                                                model.settings { it.copy(tileGapDp = value.roundToInt().coerceIn(4, 24)) }
-                                            },
-                                            valueRange = 4f..24f,
-                                            colors = SliderDefaults.colors(
-                                                inactiveTrackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
-                                            ),
-                                        )
                                     }
-                                    GroupDivider()
-                                    DektaSwitchRow(
-                                        label = "Show tile labels",
-                                        subtitle = "Display text titles below tile icons",
-                                        checked = deck.preferences.showLabels,
-                                        onCheckedChange = { value -> model.settings { it.copy(showLabels = value) } },
-                                    )
-                                    GroupDivider()
-                                    DektaSwitchRow(
-                                        label = "Allow portrait rotation",
-                                        subtitle = "Rotate the deck when holding your phone upright",
-                                        checked = deck.preferences.allowPortrait,
-                                        onCheckedChange = { value -> model.settings { it.copy(allowPortrait = value) } },
-                                    )
-                                    GroupDivider()
-                                    DektaSwitchRow(
-                                        label = "Full-screen immersive",
-                                        subtitle = "Hide status and navigation bars while active",
-                                        checked = deck.preferences.immersive,
-                                        onCheckedChange = { value -> model.settings { it.copy(immersive = value) } },
-                                    )
-                                    GroupDivider()
-                                    DektaSwitchRow(
-                                        label = "Bouncy animations",
-                                        subtitle = "Use fluid spring motion for tiles and dialogs",
-                                        checked = deck.preferences.animations,
-                                        onCheckedChange = { value -> model.settings { it.copy(animations = value) } },
-                                    )
                                 }
-                                SettingsGroup("Power and screen") {
-                                    DektaSwitchRow(
-                                        label = "Keep awake",
-                                        subtitle = "Keep screen on while connected to PC",
-                                        checked = deck.preferences.keepAwake,
-                                        onCheckedChange = { value -> model.settings { it.copy(keepAwake = value) } },
-                                    )
-                                    GroupDivider()
-                                    DektaSwitchRow(
-                                        label = "Dim on idle",
-                                        subtitle = "Lower brightness when inactive",
-                                        checked = deck.preferences.dimIdle,
-                                        onCheckedChange = { value -> model.settings { it.copy(dimIdle = value) } },
-                                    )
-                                    AnimatedVisibility(
-                                        visible = deck.preferences.dimIdle,
-                                        enter = expandVertically() + fadeIn(),
-                                        exit = shrinkVertically() + fadeOut(),
+                                item { shape ->
+                                    Surface(
+                                        shape = shape,
+                                        color = tokens.surface,
+                                        tonalElevation = 0.dp,
+                                        shadowElevation = 0.dp,
+                                        modifier = Modifier.fillMaxWidth(),
                                     ) {
-                                        Column {
-                                            GroupDivider()
-                                            Column(
-                                                Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-                                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                                        Column(
+                                            modifier = Modifier.padding(horizontal = Spacing.lg, vertical = Spacing.md),
+                                            verticalArrangement = Arrangement.spacedBy(Spacing.xs),
+                                        ) {
+                                            Row(
+                                                Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                verticalAlignment = Alignment.CenterVertically,
                                             ) {
+                                                Column(Modifier.weight(1f)) {
+                                                    Text("Tile gap", style = DektaText.rowTitle, color = tokens.onSurface)
+                                                    Text("Spacing between tiles on the grid", style = DektaText.supporting, color = tokens.onSurfaceVariant)
+                                                }
                                                 Text(
-                                                    text = "Idle delay",
-                                                    style = MaterialTheme.typography.bodyMedium,
-                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    text = "${deck.preferences.tileGapDp} dp",
+                                                    style = DektaText.supporting.copy(fontFeatureSettings = "tnum"),
+                                                    color = tokens.onSurface,
                                                 )
+                                            }
+                                            Slider(
+                                                value = deck.preferences.tileGapDp.toFloat(),
+                                                onValueChange = { value ->
+                                                    model.settings { it.copy(tileGapDp = value.roundToInt().coerceIn(4, 24)) }
+                                                },
+                                                valueRange = 4f..24f,
+                                                colors = SliderDefaults.colors(
+                                                    thumbColor = tokens.accent,
+                                                    activeTrackColor = tokens.accent,
+                                                    inactiveTrackColor = tokens.outline,
+                                                ),
+                                            )
+                                        }
+                                    }
+                                }
+                                switchRow(
+                                    title = "Show tile labels",
+                                    supporting = "Display text titles below tile icons",
+                                    icon = Icons.AutoMirrored.Outlined.Label,
+                                    checked = deck.preferences.showLabels,
+                                    onCheckedChange = { value -> model.settings { it.copy(showLabels = value) } },
+                                )
+                                switchRow(
+                                    title = "Allow portrait rotation",
+                                    supporting = "Rotate the deck when holding your phone upright",
+                                    icon = Icons.Outlined.ScreenRotation,
+                                    checked = deck.preferences.allowPortrait,
+                                    onCheckedChange = { value -> model.settings { it.copy(allowPortrait = value) } },
+                                )
+                                switchRow(
+                                    title = "Full-screen immersive",
+                                    supporting = "Hide status and navigation bars while active",
+                                    icon = Icons.Outlined.Fullscreen,
+                                    checked = deck.preferences.immersive,
+                                    onCheckedChange = { value -> model.settings { it.copy(immersive = value) } },
+                                )
+                                switchRow(
+                                    title = "Bouncy animations",
+                                    supporting = "Use motion transitions for tiles and dialogs",
+                                    icon = Icons.Outlined.Animation,
+                                    checked = deck.preferences.animations,
+                                    onCheckedChange = { value -> model.settings { it.copy(animations = value) } },
+                                )
+                            }
+
+                            SectionLabel("Power and screen")
+                            SettingsGroup {
+                                switchRow(
+                                    title = "Keep awake",
+                                    supporting = "Keep screen on while connected to PC",
+                                    icon = Icons.Outlined.LightMode,
+                                    checked = deck.preferences.keepAwake,
+                                    onCheckedChange = { value -> model.settings { it.copy(keepAwake = value) } },
+                                )
+                                switchRow(
+                                    title = "Dim on idle",
+                                    supporting = "Lower brightness when inactive",
+                                    icon = Icons.Outlined.BrightnessLow,
+                                    checked = deck.preferences.dimIdle,
+                                    onCheckedChange = { value -> model.settings { it.copy(dimIdle = value) } },
+                                )
+                                if (deck.preferences.dimIdle) {
+                                    item { shape ->
+                                        SettingsRow(
+                                            title = "Idle delay",
+                                            icon = Icons.Outlined.Timer,
+                                            shape = shape,
+                                            trailing = {
                                                 DektaSegmentedControl(
                                                     options = IdleDelay.entries,
                                                     selected = deck.preferences.idleDelay,
                                                     label = IdleDelay::label,
                                                     onSelect = { delay -> model.settings { it.copy(idleDelay = delay) } },
+                                                    modifier = Modifier.width(240.dp),
                                                 )
-                                            }
-                                        }
+                                            },
+                                        )
                                     }
                                 }
                             }
-                            SettingsTab.Deck -> {
-                                val iconScale = if (motion) {
-                                    rememberInfiniteTransition(label = "Deck files pulse").animateFloat(
-                                        initialValue = 1f,
-                                        targetValue = 1.06f,
-                                        animationSpec = infiniteRepeatable(tween(2400), RepeatMode.Reverse),
-                                        label = "Badge scale",
-                                    ).value
-                                } else 1f
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(top = 6.dp),
-                                    horizontalArrangement = Arrangement.spacedBy(24.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    Column(
-                                        modifier = Modifier.weight(1f),
-                                        verticalArrangement = Arrangement.spacedBy(14.dp),
-                                    ) {
-                                        Surface(
-                                            shape = RoundedCornerShape(22.dp),
-                                            color = MaterialTheme.colorScheme.primaryContainer,
-                                            contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                                            modifier = Modifier
-                                                .size(64.dp)
-                                                .graphicsLayer {
-                                                    scaleX = iconScale
-                                                    scaleY = iconScale
-                                                },
-                                        ) {
-                                            Box(contentAlignment = Alignment.Center) {
-                                                Icon(Icons.Rounded.FolderCopy, null, Modifier.size(30.dp))
-                                            }
-                                        }
-                                        Text(
-                                            text = "Keep a backup copy of your profiles on your phone so your setup is always safe. You can also bring back a saved file anytime to restore your pages and tiles.",
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        )
-                                    }
-                                    Column(
-                                        modifier = Modifier.width(208.dp),
-                                        verticalArrangement = Arrangement.spacedBy(3.dp),
-                                    ) {
-                                        Button(
-                                            onClick = { export.launch("dekta.json") },
-                                            shape = RoundedCornerShape(
-                                                topStart = 24.dp,
-                                                topEnd = 24.dp,
-                                                bottomStart = 6.dp,
-                                                bottomEnd = 6.dp,
-                                            ),
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .height(54.dp),
-                                        ) {
-                                            Icon(Icons.Rounded.FileUpload, null, Modifier.size(18.dp))
-                                            Spacer(Modifier.width(8.dp))
-                                            Text("Export JSON")
-                                        }
-                                        FilledTonalButton(
-                                            onClick = { confirmImport = true },
-                                            shape = RoundedCornerShape(
-                                                topStart = 6.dp,
-                                                topEnd = 6.dp,
-                                                bottomStart = 24.dp,
-                                                bottomEnd = 24.dp,
-                                            ),
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .height(54.dp),
-                                        ) {
-                                            Icon(Icons.Rounded.FileDownload, null, Modifier.size(18.dp))
-                                            Spacer(Modifier.width(8.dp))
-                                            Text("Import JSON")
-                                        }
-                                    }
-                                }
+                        }
+
+                        SettingsTab.Deck -> {
+                            SectionLabel("Backup and restore", topPadding = 0.dp)
+                            SettingsGroup {
+                                row(
+                                    title = "Export JSON",
+                                    supporting = "Save a backup copy of your profiles on this device",
+                                    icon = Icons.Outlined.FileUpload,
+                                    onClick = { export.launch("dekta.json") },
+                                )
+                                row(
+                                    title = "Import JSON",
+                                    supporting = "Restore profiles and tiles from a saved file",
+                                    icon = Icons.Outlined.FileDownload,
+                                    onClick = { confirmImport = true },
+                                )
                             }
-                            SettingsTab.PC -> {
-                                val audio by model.connection.audio.collectAsStateWithLifecycle()
-                                val problem = link.problem
-                                val status = when (link.status) {
-                                    LinkStatus.Online -> if (audio.paused) "Host paused" else "Connected"
-                                    LinkStatus.Connecting -> "Connecting"
-                                    LinkStatus.Waiting -> "Approve on PC"
-                                    LinkStatus.Offline -> problem ?: "Disconnected"
-                                }
-                                val statusContainer = when {
-                                    problem != null -> MaterialTheme.colorScheme.errorContainer
-                                    link.status == LinkStatus.Online -> Tint.Lime.palette().container
-                                    link.status == LinkStatus.Waiting -> Tint.Amber.palette().container
-                                    else -> MaterialTheme.colorScheme.surfaceContainerHigh
-                                }
-                                val statusContent = when {
-                                    problem != null -> MaterialTheme.colorScheme.onErrorContainer
-                                    link.status == LinkStatus.Online -> Tint.Lime.palette().onContainer
-                                    link.status == LinkStatus.Waiting -> Tint.Amber.palette().onContainer
-                                    else -> MaterialTheme.colorScheme.onSurfaceVariant
-                                }
-                                val statusScale = if (motion && link.status == LinkStatus.Connecting) {
-                                    rememberInfiniteTransition(label = "PC pulse").animateFloat(
-                                        initialValue = 0.96f,
-                                        targetValue = 1.04f,
-                                        animationSpec = infiniteRepeatable(tween(900), RepeatMode.Reverse),
-                                        label = "PC icon pulse",
-                                    ).value
-                                } else 1f
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(top = 6.dp),
-                                    horizontalArrangement = Arrangement.spacedBy(24.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    Column(
-                                        modifier = Modifier.weight(1f),
-                                        verticalArrangement = Arrangement.spacedBy(12.dp),
-                                    ) {
-                                        Surface(
-                                            shape = RoundedCornerShape(22.dp),
-                                            color = statusContainer,
-                                            contentColor = statusContent,
-                                            modifier = Modifier
-                                                .size(64.dp)
-                                                .graphicsLayer {
-                                                    scaleX = statusScale
-                                                    scaleY = statusScale
-                                                },
-                                        ) {
-                                            Box(contentAlignment = Alignment.Center) {
-                                                Icon(
-                                                    imageVector = when {
-                                                        problem != null -> Icons.Rounded.Warning
-                                                        link.status == LinkStatus.Online -> Icons.Rounded.CheckCircle
-                                                        else -> Icons.Rounded.Monitor
-                                                    },
-                                                    contentDescription = null,
-                                                    modifier = Modifier.size(30.dp),
-                                                )
-                                            }
-                                        }
-                                        Surface(
-                                            shape = CircleShape,
-                                            color = statusContainer,
-                                            contentColor = statusContent,
-                                        ) {
-                                            Text(
-                                                text = status,
-                                                style = MaterialTheme.typography.labelLarge,
-                                                fontWeight = FontWeight.SemiBold,
-                                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
-                                            )
-                                        }
-                                        Text(
-                                            text = "Pair your phone with Dekta on your computer by scanning the code shown in the desktop app. Your connection stays saved automatically after pairing.",
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        )
-                                    }
-                                    ConjoinedActionStack(
-                                        modifier = Modifier.width(208.dp),
-                                        items = buildList {
-                                            add(
-                                                DialogActionItem(
-                                                    label = "Scan QR",
-                                                    icon = Icons.Rounded.QrCodeScanner,
-                                                    prominent = true,
-                                                    onClick = pair,
-                                                ),
-                                            )
-                                            if (deck.pairing != null) {
-                                                add(
-                                                    DialogActionItem(
-                                                        label = "Forget PC",
-                                                        icon = Icons.Rounded.LinkOff,
-                                                        destructive = true,
-                                                        onClick = { forgetHostId = deck.pairing.hostId },
-                                                    ),
-                                                )
-                                            }
-                                        },
+                        }
+
+                        SettingsTab.PC -> {
+                            val audio by model.connection.audio.collectAsStateWithLifecycle()
+                            SectionLabel("Connection", topPadding = 0.dp)
+                            SettingsGroup {
+                                row(
+                                    title = "Status",
+                                    supporting = if (link.status == LinkStatus.Online && audio.paused) "Host paused" else link.problem,
+                                    icon = Icons.Outlined.Monitor,
+                                    trailing = { StatusIndicator(link) },
+                                )
+                                row(
+                                    title = "Scan QR",
+                                    supporting = "Pair your phone with Dekta on your computer",
+                                    icon = Icons.Outlined.QrCodeScanner,
+                                    onClick = pair,
+                                )
+                                if (deck.pairing != null) {
+                                    row(
+                                        title = "Forget PC",
+                                        supporting = "Remove the currently paired computer",
+                                        icon = Icons.Outlined.LinkOff,
+                                        onClick = { forgetHostId = deck.pairing.hostId },
                                     )
                                 }
-                                if (deck.hosts.isNotEmpty()) {
-                                    SettingsGroup("Saved PCs") {
-                                        Column(
-                                            modifier = Modifier.padding(16.dp),
-                                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                                        ) {
-                                            deck.hosts.forEach { host ->
-                                                val active = host.pairing.hostId == deck.pairing?.hostId
-                                                val subtitle = if (host.pairing.usbOnly) "USB" else host.pairing.addresses.firstOrNull() ?: "LAN"
-                                                Surface(
-                                                    onClick = { if (!active) model.selectHost(host.pairing.hostId) },
-                                                    shape = MaterialTheme.shapes.medium,
-                                                    color = if (active) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh,
-                                                    contentColor = if (active) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurface,
-                                                    modifier = Modifier.fillMaxWidth(),
-                                                ) {
-                                                    Row(
-                                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                                                        verticalAlignment = Alignment.CenterVertically,
-                                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                                    ) {
-                                                        Icon(Icons.Rounded.Computer, null)
-                                                        Column(modifier = Modifier.weight(1f)) {
-                                                            Text(
-                                                                text = host.displayName(),
-                                                                style = MaterialTheme.typography.titleSmall,
-                                                                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
-                                                                maxLines = 1,
-                                                                overflow = TextOverflow.Ellipsis,
-                                                            )
-                                                            Text(
-                                                                text = if (active) "$subtitle · Active" else subtitle,
-                                                                style = MaterialTheme.typography.bodySmall,
-                                                                color = if (active) MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.8f) else MaterialTheme.colorScheme.onSurfaceVariant,
-                                                            )
-                                                        }
-                                                        IconButton(
-                                                            onClick = {
-                                                                renameHostId = host.pairing.hostId
-                                                                renameText = host.displayName()
-                                                            },
-                                                        ) {
-                                                            Icon(Icons.Rounded.Edit, "Rename PC")
-                                                        }
-                                                        IconButton(onClick = { forgetHostId = host.pairing.hostId }) {
-                                                            Icon(Icons.Rounded.DeleteOutline, "Forget PC")
-                                                        }
-                                                    }
+                            }
+
+                            if (deck.hosts.isNotEmpty()) {
+                                SectionLabel("Saved PCs")
+                                SettingsGroup {
+                                    deck.hosts.forEach { host ->
+                                        val active = host.pairing.hostId == deck.pairing?.hostId
+                                        val subtitle = if (host.pairing.usbOnly) "USB" else host.pairing.addresses.firstOrNull() ?: "LAN"
+                                        row(
+                                            title = host.displayName(),
+                                            supporting = if (active) "$subtitle · Active" else subtitle,
+                                            icon = Icons.Outlined.Monitor,
+                                            onClick = { if (!active) model.selectHost(host.pairing.hostId) },
+                                            trailing = {
+                                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                                    IconAction(
+                                                        icon = Icons.Outlined.Edit,
+                                                        contentDescription = "Rename PC",
+                                                        onClick = {
+                                                            renameHostId = host.pairing.hostId
+                                                            renameText = host.displayName()
+                                                        },
+                                                    )
+                                                    IconAction(
+                                                        icon = Icons.Outlined.DeleteOutline,
+                                                        contentDescription = "Forget PC",
+                                                        onClick = { forgetHostId = host.pairing.hostId },
+                                                    )
                                                 }
-                                            }
-                                        }
+                                            },
+                                        )
                                     }
                                 }
                             }
@@ -830,19 +609,31 @@ private fun SettingsScreen(
 
     if (confirmImport) {
         DektaDialog(
-            title = "Replace deck?",
+            title = "Import deck?",
             dismiss = { confirmImport = false },
-            icon = { Icon(Icons.Rounded.FileDownload, null, tint = MaterialTheme.colorScheme.primary) },
+            icon = { Icon(Icons.Outlined.FileDownload, null, tint = tokens.accent) },
             sideActions = {
                 val exit = rememberDialogExit()
                 ConjoinedActionStack(
                     items = listOf(
                         DialogActionItem(
-                            label = "Choose file",
-                            icon = Icons.Rounded.FolderOpen,
+                            label = "Add profiles",
+                            icon = Icons.Outlined.Add,
                             prominent = true,
                             onClick = {
                                 exit {
+                                    importMerge = true
+                                    confirmImport = false
+                                    import.launch(arrayOf("application/json", "text/plain", "application/octet-stream"))
+                                }
+                            },
+                        ),
+                        DialogActionItem(
+                            label = "Replace all",
+                            icon = Icons.Outlined.FolderOpen,
+                            onClick = {
+                                exit {
+                                    importMerge = false
                                     confirmImport = false
                                     import.launch(arrayOf("application/json", "text/plain", "application/octet-stream"))
                                 }
@@ -850,7 +641,7 @@ private fun SettingsScreen(
                         ),
                         DialogActionItem(
                             label = "Cancel",
-                            icon = Icons.Rounded.Close,
+                            icon = Icons.Outlined.Close,
                             onClick = { exit { confirmImport = false } },
                         ),
                     ),
@@ -858,9 +649,9 @@ private fun SettingsScreen(
             },
         ) {
             Text(
-                text = "Importing a JSON file replaces all existing profiles on this device.",
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                text = "Add imported profiles alongside your existing deck, or replace all existing profiles on this device.",
+                style = DektaText.supporting,
+                color = tokens.onSurfaceVariant,
             )
         }
     }
@@ -870,14 +661,14 @@ private fun SettingsScreen(
         DektaDialog(
             title = "Forget ${targetForgetHost?.displayName() ?: "paired PC"}?",
             dismiss = { forgetHostId = null },
-            icon = { Icon(Icons.Rounded.LinkOff, null, tint = MaterialTheme.colorScheme.error) },
+            icon = { Icon(Icons.Outlined.LinkOff, null, tint = tokens.danger) },
             sideActions = {
                 val exit = rememberDialogExit()
                 ConjoinedActionStack(
                     items = listOf(
                         DialogActionItem(
                             label = "Forget PC",
-                            icon = Icons.Rounded.LinkOff,
+                            icon = Icons.Outlined.LinkOff,
                             destructive = true,
                             onClick = {
                                 val id = forgetHostId
@@ -889,7 +680,7 @@ private fun SettingsScreen(
                         ),
                         DialogActionItem(
                             label = "Cancel",
-                            icon = Icons.Rounded.Close,
+                            icon = Icons.Outlined.Close,
                             onClick = { exit { forgetHostId = null } },
                         ),
                     ),
@@ -898,8 +689,8 @@ private fun SettingsScreen(
         ) {
             Text(
                 text = "You will need to scan a new QR code from this PC to reconnect.",
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                style = DektaText.supporting,
+                color = tokens.onSurfaceVariant,
             )
         }
     }
@@ -908,14 +699,14 @@ private fun SettingsScreen(
         DektaDialog(
             title = "Rename PC",
             dismiss = { renameHostId = null },
-            icon = { Icon(Icons.Rounded.Edit, null, tint = MaterialTheme.colorScheme.primary) },
+            icon = { Icon(Icons.Outlined.Edit, null, tint = tokens.accent) },
             sideActions = {
                 val exit = rememberDialogExit()
                 ConjoinedActionStack(
                     items = listOf(
                         DialogActionItem(
                             label = "Save",
-                            icon = Icons.Rounded.Check,
+                            icon = Icons.Outlined.Check,
                             prominent = true,
                             onClick = {
                                 val id = renameHostId
@@ -928,7 +719,7 @@ private fun SettingsScreen(
                         ),
                         DialogActionItem(
                             label = "Cancel",
-                            icon = Icons.Rounded.Close,
+                            icon = Icons.Outlined.Close,
                             onClick = { exit { renameHostId = null } },
                         ),
                     ),

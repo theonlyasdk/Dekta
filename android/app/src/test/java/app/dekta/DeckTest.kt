@@ -76,6 +76,23 @@ class DeckTest {
     }
 
     @Test
+    fun savedCustomDeckRoundTripsAndCopiesLinksToNewPageIds() {
+        val linked = Page(name = "Nested")
+        val folder = Tile(label = "Folder", kind = TileKind.Folder, children = listOf(linked))
+        val link = Tile(label = "Open nested page", kind = TileKind.Page, destination = linked.id)
+        val pages = listOf(Page(name = "Main", tiles = listOf(folder, link)))
+        val stored = LocalDeck(customDecks = listOf(DeckPreset("example", "Example", "Custom deck", pages)))
+        val decoded = WireJson.decodeFromString<LocalDeck>(WireJson.encodeToString(stored))
+        val copied = copyDeckPages(decoded.customDecks.single().pages)
+        val copiedFolder = copied.single().tiles.first()
+        val copiedLink = copied.single().tiles.last()
+
+        assertEquals(stored.customDecks, decoded.customDecks)
+        assertTrue(pageIds(copied).intersect(pageIds(pages)).isEmpty())
+        assertEquals(copiedFolder.children.single().id, copiedLink.destination)
+    }
+
+    @Test
     fun removeBrokenLinksDropsDanglingTargets() {
         val main = Page(
             name = "Main",
@@ -154,6 +171,7 @@ class DeckTest {
         assertEquals("C: Windows", single.fullLabel)
         assertEquals(500L * 1_073_741_824L, single.totalBytes)
         assertEquals(400L * 1_073_741_824L, single.usedBytes)
+        assertEquals(100L * 1_073_741_824L, single.freeBytes)
 
         val multi = resolveDisk(diskTile, Event.Stats(disks = listOf(cDrive, dDrive)))
         assertEquals("C:+D:", multi.shortLabel)
@@ -165,6 +183,10 @@ class DeckTest {
         assertEquals("D: Games", specific.fullLabel)
         assertEquals(1_000L * 1_073_741_824L, specific.totalBytes)
         assertEquals(600L * 1_073_741_824L, specific.usedBytes)
+
+        val missing = resolveDisk(diskTile.copy(disk = "D:"), Event.Stats(disks = listOf(cDrive)))
+        assertEquals("D:", missing.shortLabel)
+        assertNull(missing.usedFraction)
     }
 
     @Test
@@ -174,5 +196,87 @@ class DeckTest {
         assertEquals("200 / 500 GB", storagePairText(200L * gib, 500L * gib))
         assertEquals("512 GB / 2.0 TB", storagePairText(512L * gib, 2L * tib))
         assertEquals("1.5 / 2.0 TB", storagePairText(3L * tib / 2, 2L * tib))
+    }
+
+    @Test
+    fun allDeckPresetsAreValid() {
+        val presets = DeckPresets.all()
+        assertTrue(presets.size >= 6)
+        presets.forEach { preset ->
+            val validated = DeckFile(profiles = listOf(Profile(name = preset.name, pages = preset.pages.map(Page::fresh)))).validated()
+            assertEquals(preset.pages.size, validated.profiles.single().pages.size)
+        }
+    }
+
+    @Test
+    fun duplicateAndMovePageHelpersPreserveIdsAndOrder() {
+        val t1 = button()
+        val p1 = Page(name = "Main", tiles = listOf(t1))
+        val p2 = Page(name = "Second")
+
+        val (afterDup, created) = duplicatePageInList(listOf(p1, p2), p1.id)
+        assertEquals(3, afterDup.size)
+        assertEquals("Main copy", created?.name)
+        assertTrue(created != null && created.id != p1.id)
+        assertTrue(created!!.tiles.single().id != t1.id)
+
+        val reordered = movePageInList(afterDup, p2.id, -1)
+        assertEquals(listOf(p1.id, p2.id, created.id), reordered.map { it.id })
+    }
+
+    @Test
+    fun copyAndMoveTileBetweenPagesWorks() {
+        val t1 = button()
+        val p1 = Page(name = "One", tiles = listOf(t1))
+        val p2 = Page(name = "Two")
+
+        val copied = copyOrMoveTileInPages(listOf(p1, p2), p1.id, p2.id, t1, removeOriginal = false)
+        assertEquals(1, copied[0].tiles.size)
+        assertEquals(1, copied[1].tiles.size)
+        assertTrue(copied[1].tiles.single().id != t1.id)
+
+        val moved = copyOrMoveTileInPages(listOf(p1, p2), p1.id, p2.id, t1, removeOriginal = true)
+        assertEquals(0, moved[0].tiles.size)
+        assertEquals(1, moved[1].tiles.size)
+        assertEquals(t1.id, moved[1].tiles.single().id)
+    }
+
+    @Test
+    fun formatRateAndBytesUseConsistentUnits() {
+        assertEquals("261 B/s", formatRate(261))
+        assertEquals("1.0 KB/s", formatRate(1024))
+        assertEquals("2.0 MB/s", formatRate(2L * 1024 * 1024))
+        assertEquals("81 MB", formatBytes(81L * 1024 * 1024))
+        assertEquals("2.0 GB", formatBytes(2L * 1024 * 1024 * 1024))
+    }
+
+    @Test
+    fun mergeImportedProfilesRegeneratesIdsAndEnforcesCap() {
+        val existing = List(30) {
+            Profile(
+                name = "Existing $it",
+                pages = listOf(Page(name = "Main", tiles = listOf(button()))),
+            )
+        }
+
+        val firstTarget = Page(name = "Nested")
+        val imported = List(5) { idx ->
+            val targetPage = if (idx == 0) firstTarget else Page(name = "Nested")
+            val link = Tile(label = "Go", kind = TileKind.Page, destination = targetPage.id)
+            Profile(
+                name = "Imported $idx",
+                pages = listOf(Page(name = "Root", tiles = listOf(link)), targetPage),
+            )
+        }
+
+        val (merged, added) = mergeImportedProfiles(existing, imported)
+        assertEquals(2, added)
+        assertEquals(32, merged.size)
+        val validated = DeckFile(profiles = merged).validated()
+        assertEquals(32, validated.profiles.size)
+        val newProfile = validated.profiles[30]
+        assertTrue(newProfile.id != imported[0].id)
+        assertTrue(newProfile.pages[1].id != firstTarget.id)
+        assertEquals(newProfile.pages[1].id, newProfile.pages[0].tiles.single().destination)
     }
 }

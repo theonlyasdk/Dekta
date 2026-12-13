@@ -54,6 +54,7 @@ import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -66,6 +67,8 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
 import java.time.LocalDateTime
 import java.time.ZoneId
@@ -151,354 +154,246 @@ internal fun Clock(tile: Tile, palette: TilePalette, showLabels: Boolean) {
 
 @Composable
 internal fun Meter(tile: Tile, palette: TilePalette, connection: Connection) {
-    val stats by connection.stats.collectAsStateWithLifecycle()
-    val disk = if (tile.widget == Widget.Disk) resolveDisk(tile, stats) else null
-    val value = if (disk != null) disk.usedFraction else meterValue(tile.widget, stats)
+    val tokens = LocalDektaColors.current
     val wide = tile.cols >= 2
     val tall = tile.rows >= 2
-    val motion = rememberMotionEnabled()
-    val animatedLevel by animateFloatAsState(
-        targetValue = (value ?: 0f).coerceIn(0f, 1f),
-        animationSpec = if (motion) LiquidSpatialSpring else tween(0),
-        label = "Meter level",
-    )
-    val graph = wide && tall
-    val history = connection.history(tile.widget)
-    val headerBadge = when (tile.widget) {
-        Widget.Disk -> if (wide) disk?.fullLabel else disk?.shortLabel
-        Widget.CPU -> if (wide && stats.cpuCores > 0) "${stats.cpuCores}T" else null
-        Widget.RAM -> if (wide && stats.ramTotalBytes > 0) {
-            "${storageText((stats.ramTotalBytes - stats.ramUsedBytes).coerceAtLeast(0L))} free"
-        } else null
-        Widget.GPU -> stats.gpuEngine.takeIf { it.isNotBlank() }
-        Widget.Network -> if (wide && (stats.sessionRxBytes + stats.sessionTxBytes) > 0) {
-            "Σ ${bytesText(stats.sessionRxBytes + stats.sessionTxBytes)}"
-        } else null
-        Widget.Uptime -> null
+    val allStats by connection.stats.collectAsStateWithLifecycle()
+    val stats = remember(allStats, tile.widget, wide, tall) {
+        allStats.sliceFor(tile.widget, wide = wide, tall = tall)
     }
+    val disk = if (tile.widget == Widget.Disk) resolveDisk(tile, stats) else null
+    val value = if (disk != null) disk.usedFraction else meterValue(tile.widget, stats)
+    val graph = wide && tall &&
+        (tile.widget != Widget.Disk || tile.disk.isBlank() || stats.disks.size == 1 && value != null)
+    val histories by connection.histories.collectAsStateWithLifecycle()
+    val history = histories[tile.widget].orEmpty()
+    val gpuVramHistory by connection.gpuVramHistory.collectAsStateWithLifecycle()
+    val gpuVram = if (tile.widget == Widget.GPU) gpuVramFraction(stats) else null
+
+    val headerLabel = when (tile.widget) {
+        Widget.Disk -> if (wide) "${tile.label} · ${disk?.shortLabel}" else disk?.shortLabel.orEmpty()
+        else -> tile.label
+    }
+
     Column(
         Modifier
             .fillMaxSize()
             .semantics { contentDescription = meterDescription(tile, stats) },
         verticalArrangement = Arrangement.SpaceBetween,
     ) {
-        Row(
-            Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(5.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Icon(tile.icon.glyph.vector, null, Modifier.size(15.dp), tint = palette.accent)
-            Text(
-                text = tile.label,
-                modifier = Modifier.weight(1f),
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                style = MaterialTheme.typography.labelMedium,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            if (!headerBadge.isNullOrBlank()) {
-                Surface(
-                    shape = CircleShape,
-                    color = palette.container.copy(alpha = 0.72f),
-                    contentColor = palette.onContainer,
-                ) {
-                    Text(
-                        text = headerBadge,
-                        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier
-                            .widthIn(max = if (wide) 140.dp else 58.dp)
-                            .padding(horizontal = 6.dp, vertical = 1.dp),
-                    )
-                }
+        Column(verticalArrangement = Arrangement.spacedBy(Spacing.sm)) {
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(Spacing.sm),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(
+                    imageVector = tile.widget.outlineIcon(),
+                    contentDescription = null,
+                    modifier = Modifier.size(20.dp),
+                    tint = palette.accent,
+                )
+                Text(
+                    text = headerLabel,
+                    modifier = Modifier.weight(1f),
+                    color = tokens.onSurfaceVariant,
+                    style = DektaText.supporting,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
             }
-        }
-        if (tile.widget == Widget.Network) {
-            Column(verticalArrangement = Arrangement.spacedBy(if (tall) 3.dp else 2.dp)) {
-                if (wide && !tall) {
+
+            when (tile.widget) {
+                Widget.Network -> {
+                    if (wide) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(Spacing.sm),
+                        ) {
+                            NetworkRate(Icons.Rounded.ArrowDownward, stats.rxBps, palette.accent, Modifier.weight(1f))
+                            NetworkRate(Icons.Rounded.ArrowUpward, stats.txBps, palette.accent, Modifier.weight(1f))
+                        }
+                        Text(
+                            text = "Total ${formatBytes(stats.sessionRxBytes + stats.sessionTxBytes)}",
+                            color = tokens.onSurfaceVariant,
+                            style = DektaText.caption.copy(fontFeatureSettings = "tnum"),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    } else {
+                        Column {
+                            NetworkRate(Icons.Rounded.ArrowDownward, stats.rxBps, palette.accent)
+                            NetworkRate(Icons.Rounded.ArrowUpward, stats.txBps, palette.accent)
+                        }
+                    }
+                }
+
+                Widget.Uptime -> {
+                    val bootLabel = if (stats.uptimeSecs > 0) bootTimeText(stats.uptimeSecs, includeDate = wide || tall) else null
                     Row(
-                        Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(Spacing.sm),
                     ) {
                         Text(
-                            text = "↓ " + rate(stats.rxBps),
-                            color = MaterialTheme.colorScheme.onSurface,
-                            style = MaterialTheme.typography.titleSmall.copy(fontFeatureSettings = "tnum"),
-                            fontWeight = FontWeight.SemiBold,
+                            text = if (wide || tall) detailedDuration(stats.uptimeSecs) else duration(stats.uptimeSecs),
+                            color = tokens.onSurface,
+                            style = DektaText.metric,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f),
+                            modifier = Modifier.alignByBaseline(),
                         )
-                        Text(
-                            text = "↑ " + rate(stats.txBps),
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            style = MaterialTheme.typography.titleSmall.copy(fontFeatureSettings = "tnum"),
-                            fontWeight = FontWeight.Medium,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                } else {
-                    Text(
-                        text = "↓ " + if (tall) rate(stats.rxBps) else compactRate(stats.rxBps),
-                        color = MaterialTheme.colorScheme.onSurface,
-                        style = (if (tall) MaterialTheme.typography.titleSmall else MaterialTheme.typography.bodyMedium)
-                            .copy(fontFeatureSettings = "tnum"),
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Text(
-                        text = "↑ " + if (tall) rate(stats.txBps) else compactRate(stats.txBps),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        style = (if (tall) MaterialTheme.typography.bodyMedium else MaterialTheme.typography.bodySmall)
-                            .copy(fontFeatureSettings = "tnum"),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-                if (!wide) {
-                    Text(
-                        text = "Σ " + bytesText(stats.sessionRxBytes + stats.sessionTxBytes),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                } else if (tall) {
-                    Text(
-                        text = "Σ ${bytesText(stats.sessionRxBytes)} down · ${bytesText(stats.sessionTxBytes)} up",
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-            }
-            if (graph && history.size >= 2) {
-                Sparkline(
-                    values = history,
-                    color = palette.accent,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 24.dp, max = 48.dp),
-                )
-            } else if (history.size >= 2) {
-                MicroTrend(history, palette.accent, Modifier.fillMaxWidth().height(9.dp))
-            }
-        } else if (tile.widget == Widget.Uptime) {
-            val bootLabel = if (stats.uptimeSecs > 0) bootTimeText(stats.uptimeSecs, includeDate = wide || tall) else null
-            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(
-                    text = if (wide || tall) detailedDuration(stats.uptimeSecs) else duration(stats.uptimeSecs),
-                    color = MaterialTheme.colorScheme.onSurface,
-                    style = (if (wide) MaterialTheme.typography.headlineSmall else MaterialTheme.typography.titleLarge)
-                        .copy(fontFeatureSettings = "tnum"),
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Text(
-                    text = if (bootLabel != null) {
-                        if (wide || tall) "Started $bootLabel" else "Boot $bootLabel"
-                    } else "since the PC started",
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                if (wide && tall && (stats.cpu != null || stats.ram != null)) {
-                    Text(
-                        text = listOfNotNull(
-                            stats.cpu?.let { "CPU ${percentText(it)}" },
-                            stats.ram?.let { "RAM ${percentText(it)}" },
-                        ).joinToString(" · "),
-                        color = palette.accent,
-                        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
-                        fontWeight = FontWeight.Medium,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-            }
-        } else if (tile.widget == Widget.Disk && disk != null) {
-            val pair = storagePairText(disk.usedBytes, disk.totalBytes)
-            val freeText = if (disk.totalBytes > 0) "${storageText(disk.freeBytes)} free" else null
-            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Row(
-                    Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.Bottom,
-                ) {
-                    Text(
-                        text = percentText(value),
-                        color = MaterialTheme.colorScheme.onSurface,
-                        style = (if (wide) MaterialTheme.typography.titleLarge else MaterialTheme.typography.headlineSmall)
-                            .copy(fontFeatureSettings = "tnum"),
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                    )
-                    Text(
-                        text = if (wide) {
-                            buildString {
-                                append(pair)
-                                if (freeText != null) append(" · $freeText")
-                            }
-                        } else "used",
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        style = (if (wide) MaterialTheme.typography.labelMedium else MaterialTheme.typography.labelSmall)
-                            .copy(fontFeatureSettings = "tnum"),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.padding(bottom = 3.dp),
-                    )
-                }
-                if (!wide) {
-                    Text(
-                        text = pair,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
-                        fontWeight = FontWeight.Medium,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    if (tall && freeText != null) {
-                        Text(
-                            text = freeText,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                } else if (tall) {
-                    val subInfo = listOfNotNull(disk.subtitle, freeText).joinToString(" · ")
-                    if (subInfo.isNotBlank()) {
-                        Text(
-                            text = subInfo,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                }
-            }
-            if (wide && tall && tile.disk.isBlank() && stats.disks.size > 1) {
-                Column(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalArrangement = Arrangement.spacedBy(3.dp),
-                ) {
-                    stats.disks.take(3).forEach { entry ->
-                        val entryUsed = (entry.totalBytes - entry.freeBytes).coerceAtLeast(0L)
-                        val entryFrac = if (entry.totalBytes > 0) {
-                            (entryUsed.toDouble() / entry.totalBytes).toFloat().coerceIn(0f, 1f)
-                        } else 0f
-                        Row(
-                            Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
+                        if (bootLabel != null) {
                             Text(
-                                text = entry.mount,
-                                color = MaterialTheme.colorScheme.onSurface,
-                                style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
-                                fontWeight = FontWeight.SemiBold,
-                            )
-                            Text(
-                                text = storagePairText(entryUsed, entry.totalBytes),
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                                text = "Boot $bootLabel",
+                                color = tokens.onSurfaceVariant,
+                                style = DektaText.metricUnit,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f),
-                            )
-                            Text(
-                                text = percentText(entryFrac),
-                                color = palette.accent,
-                                style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
-                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.alignByBaseline(),
                             )
                         }
                     }
                 }
-            } else if (graph) {
-                Sparkline(
-                    values = history,
-                    color = palette.accent,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .weight(1f)
-                        .heightIn(min = 24.dp),
-                )
-            } else {
-                MeterBar(level = animatedLevel, palette = palette, history = history, modifier = Modifier.fillMaxWidth())
-            }
-        } else {
-            val inlineDetail = detailFor(tile.widget, stats, history)
-            val compactDetail = compactDetailFor(tile.widget, stats, history)
-            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Row(
-                    Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.Bottom,
-                ) {
-                    Text(
-                        text = percentText(value),
-                        color = MaterialTheme.colorScheme.onSurface,
-                        style = (if (wide) MaterialTheme.typography.titleLarge else MaterialTheme.typography.headlineSmall)
-                            .copy(fontFeatureSettings = "tnum"),
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                    )
-                    if (wide && inlineDetail != null) {
-                        Text(
-                            text = inlineDetail,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.padding(bottom = 3.dp),
-                        )
+
+                Widget.Disk -> {
+                    Column {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(Spacing.sm),
+                        ) {
+                            Text(
+                                text = percentText(disk?.usedFraction),
+                                color = tokens.onSurface,
+                                style = DektaText.metric,
+                                maxLines = 1,
+                                modifier = Modifier.alignByBaseline(),
+                            )
+                            if (disk != null && disk.totalBytes > 0) {
+                                Text(
+                                    text = storagePairText(disk.usedBytes, disk.totalBytes),
+                                    color = tokens.onSurfaceVariant,
+                                    style = DektaText.metricUnit,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.alignByBaseline(),
+                                )
+                            }
+                        }
+                        if (disk != null && disk.totalBytes > 0) {
+                            Text(
+                                text = "${formatBytes(disk.freeBytes)} free",
+                                color = tokens.onSurfaceVariant,
+                                style = DektaText.caption,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
                     }
                 }
-                if (!wide && compactDetail != null) {
-                    Text(
-                        text = compactDetail,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+
+                else -> {
+                    val unitText = when (tile.widget) {
+                        Widget.RAM -> if (stats.ramTotalBytes > 0) {
+                            "${formatBytes((stats.ramTotalBytes - stats.ramUsedBytes).coerceAtLeast(0L))} free"
+                        } else null
+                        Widget.CPU -> temperatureText(stats.cpuTempC)
+                        Widget.GPU -> temperatureText(stats.gpuTempC)
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(Spacing.sm),
+                    ) {
+                        Text(
+                            text = percentText(value),
+                            color = tokens.onSurface,
+                            style = DektaText.metric,
+                            maxLines = 1,
+                            modifier = Modifier.alignByBaseline(),
+                        )
+                        if (unitText != null) {
+                            Text(
+                                text = unitText,
+                                color = tokens.onSurfaceVariant,
+                                style = DektaText.metricUnit,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.alignByBaseline(),
+                            )
+                        }
+                    }
+                    if (wide && tall && (tile.widget == Widget.CPU || tile.widget == Widget.GPU)) {
+                        val detail = compactDetailFor(tile.widget, stats, history)
+                        if (detail != null) {
+                            Text(
+                                text = detail,
+                                style = DektaText.caption,
+                                color = tokens.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
                 }
             }
-            if (graph) {
-                Sparkline(
-                    values = history,
-                    color = palette.accent,
+        }
+
+        when {
+            tile.widget == Widget.Network -> {
+                if (graph && history.size >= 2) {
+                    LineAreaChart(
+                        series = history,
+                        accent = palette.accent,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f)
+                            .padding(top = Spacing.sm),
+                    )
+                } else if (history.size >= 2) {
+                    MicroTrend(history, palette.accent, Modifier.fillMaxWidth().height(24.dp))
+                }
+            }
+            tile.widget == Widget.Uptime -> Unit
+            graph -> {
+                val isGpu = tile.widget == Widget.GPU
+                val vramColor = if (isGpu) {
+                    (if (tile.tint == Tint.Aqua) Tint.Violet else Tint.Aqua).palette().accent
+                } else null
+                LineAreaChart(
+                    series = history,
+                    latestValueFraction = value,
+                    accent = palette.accent,
+                    secondarySeries = if (isGpu) gpuVramHistory else emptyList(),
+                    secondaryColor = vramColor,
+                    secondaryLabel = if (isGpu) gpuVram?.let { "VRAM ${percentText(it)}" } else null,
                     modifier = Modifier
                         .fillMaxWidth()
                         .weight(1f)
-                        .heightIn(min = 26.dp),
+                        .padding(top = Spacing.sm),
                 )
-                if (history.isNotEmpty()) {
-                    val peak = history.maxOrNull()
-                    val avg = history.average().toFloat()
-                    Text(
-                        text = "Peak ${percentText(peak)} · Avg ${percentText(avg)}",
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-            } else {
-                MeterBar(level = animatedLevel, palette = palette, history = history, modifier = Modifier.fillMaxWidth())
+            }
+            else -> {
+                ThinProgressBar(value = value ?: 0f, accent = palette.accent)
             }
         }
+    }
+}
+
+@Composable
+private fun NetworkRate(icon: ImageVector, bytesPerSecond: Long, accent: Color, modifier: Modifier = Modifier) {
+    val tokens = LocalDektaColors.current
+    Row(
+        modifier,
+        horizontalArrangement = Arrangement.spacedBy(Spacing.xs),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(icon, null, Modifier.size(14.dp), tint = accent)
+        Text(
+            text = formatRate(bytesPerSecond),
+            color = tokens.onSurface,
+            style = DektaText.supporting.copy(fontFeatureSettings = "tnum"),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }
 
@@ -528,44 +423,72 @@ private fun MeterBar(level: Float, palette: TilePalette, history: List<Float>, m
 
 @Composable
 private fun MicroTrend(values: List<Float>, color: Color, modifier: Modifier) {
+    val line = remember { Path() }
+    val density = LocalDensity.current
+    val stroke = remember(density) {
+        Stroke(width = with(density) { 1.5.dp.toPx() }, cap = StrokeCap.Round)
+    }
     Canvas(modifier) {
         if (values.size < 2) return@Canvas
         val stepX = size.width / (values.size - 1)
-        val line = Path()
-        values.forEachIndexed { index, raw ->
+        line.reset()
+        for (index in values.indices) {
             val x = index * stepX
-            val y = size.height * (0.15f + 0.7f * (1f - raw.coerceIn(0f, 1f)))
+            val y = size.height * (0.15f + 0.7f * (1f - values[index].coerceIn(0f, 1f)))
             if (index == 0) line.moveTo(x, y) else line.lineTo(x, y)
         }
-        drawPath(line, color.copy(alpha = 0.6f), style = Stroke(width = 1.5.dp.toPx(), cap = StrokeCap.Round))
+        drawPath(line, color.copy(alpha = 0.6f), style = stroke)
     }
 }
 
 @Composable
 internal fun Sparkline(values: List<Float>, color: Color, modifier: Modifier) {
+    val line = remember { Path() }
+    val area = remember { Path() }
+    val density = LocalDensity.current
+    val stroke = remember(density) {
+        Stroke(width = with(density) { 2.dp.toPx() }, cap = StrokeCap.Round)
+    }
     Canvas(modifier) {
         if (values.size < 2) return@Canvas
         val stepX = size.width / (values.size - 1)
-        val line = Path()
-        values.forEachIndexed { index, raw ->
+        line.reset()
+        for (index in values.indices) {
             val x = index * stepX
-            val y = size.height * (1f - raw.coerceIn(0f, 1f))
+            val y = size.height * (1f - values[index].coerceIn(0f, 1f))
             if (index == 0) line.moveTo(x, y) else line.lineTo(x, y)
         }
-        val area = Path().apply {
-            addPath(line)
-            lineTo(size.width, size.height)
-            lineTo(0f, size.height)
-            close()
-        }
+        area.reset()
+        area.addPath(line)
+        area.lineTo(size.width, size.height)
+        area.lineTo(0f, size.height)
+        area.close()
         drawPath(area, color.copy(alpha = 0.18f))
-        drawPath(line, color, style = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round))
+        drawPath(line, color, style = stroke)
         drawCircle(
             color = color,
             radius = 2.5.dp.toPx(),
             center = Offset(size.width, size.height * (1f - values.last().coerceIn(0f, 1f))),
         )
     }
+}
+
+private fun Event.Stats.sliceFor(widget: Widget, wide: Boolean, tall: Boolean): Event.Stats = when (widget) {
+    Widget.CPU -> Event.Stats(cpu = cpu, cpuCores = cpuCores, cpuMhz = cpuMhz, cpuTempC = cpuTempC)
+    Widget.RAM -> Event.Stats(ram = ram, ramUsedBytes = ramUsedBytes, ramTotalBytes = ramTotalBytes)
+    Widget.GPU -> Event.Stats(gpu = gpu, gpuEngine = gpuEngine, gpuTempC = gpuTempC, gpuAdapters = gpuAdapters)
+    Widget.Disk -> Event.Stats(disks = disks, diskFreeBytes = diskFreeBytes, diskTotalBytes = diskTotalBytes)
+    Widget.Network -> Event.Stats(
+        rxBps = rxBps,
+        txBps = txBps,
+        sessionRxBytes = sessionRxBytes,
+        sessionTxBytes = sessionTxBytes,
+    )
+    Widget.Uptime -> Event.Stats(
+        uptimeSecs = uptimeSecs,
+        cpu = if (wide && tall) cpu else null,
+        ram = if (wide && tall) ram else null,
+    )
 }
 
 internal data class DiskSummary(
@@ -581,18 +504,20 @@ internal data class DiskSummary(
 
 internal fun resolveDisk(tile: Tile, stats: Event.Stats): DiskSummary {
     val disks = stats.disks
+    val mount = tile.disk
+    val selected = if (mount.isBlank()) disks.singleOrNull()
+        else disks.firstOrNull { it.mount.equals(mount, ignoreCase = true) }
+    if (mount.isNotBlank() && selected == null) {
+        return DiskSummary(mount, mount, null, 0, 0)
+    }
     if (disks.isEmpty()) {
-        val label = tile.disk.ifBlank { "All disks" }
         return DiskSummary(
-            shortLabel = tile.disk.ifBlank { "All" },
-            fullLabel = label,
+            shortLabel = "All",
+            fullLabel = "All disks",
             subtitle = null,
             freeBytes = stats.diskFreeBytes,
             totalBytes = stats.diskTotalBytes,
         )
-    }
-    val selected = tile.disk.takeIf { it.isNotBlank() }?.let { target ->
-        disks.firstOrNull { it.mount.equals(target, ignoreCase = true) }
     }
     if (selected != null) {
         val full = if (selected.name.isNotBlank()) "${selected.mount} ${selected.name}" else selected.mount
@@ -603,18 +528,6 @@ internal fun resolveDisk(tile: Tile, stats: Event.Stats): DiskSummary {
             subtitle = sub,
             freeBytes = selected.freeBytes,
             totalBytes = selected.totalBytes,
-        )
-    }
-    if (disks.size == 1) {
-        val only = disks.first()
-        val full = if (only.name.isNotBlank()) "${only.mount} ${only.name}" else only.mount
-        val sub = listOf(only.kind, only.fileSystem).filter { it.isNotBlank() }.joinToString(" · ").ifBlank { null }
-        return DiskSummary(
-            shortLabel = only.mount,
-            fullLabel = full,
-            subtitle = sub,
-            freeBytes = only.freeBytes,
-            totalBytes = only.totalBytes,
         )
     }
     val mounts = disks.joinToString(", ") { it.mount }
@@ -678,6 +591,13 @@ internal fun storagePairText(usedBytes: Long, totalBytes: Long): String {
     }
 }
 
+internal fun gpuVramFraction(stats: Event.Stats): Float? {
+    val primary = stats.gpuAdapters.maxByOrNull { it.dedicatedTotalBytes } ?: return null
+    val used = primary.dedicatedUsedBytes ?: return null
+    if (primary.dedicatedTotalBytes <= 0L) return null
+    return (used.toDouble() / primary.dedicatedTotalBytes).toFloat().coerceIn(0f, 1f)
+}
+
 internal fun meterValue(widget: Widget, stats: Event.Stats): Float? = when (widget) {
     Widget.CPU -> stats.cpu
     Widget.RAM -> stats.ram
@@ -695,12 +615,23 @@ internal fun percentText(value: Float?): String = when {
     else -> (value * 100f).roundToInt().toString() + "%"
 }
 
+private fun temperatureText(value: Float?): String =
+    value?.takeIf(Float::isFinite)?.let { "${it.roundToInt()} °C" } ?: "— °C"
+
 private fun meterDescription(tile: Tile, stats: Event.Stats): String = when (tile.widget) {
     Widget.Uptime -> "Uptime " + duration(stats.uptimeSecs)
     Widget.Network -> "Network down " + rate(stats.rxBps) + ", up " + rate(stats.txBps)
     Widget.Disk -> {
         val disk = resolveDisk(tile, stats)
-        "Disk ${disk.fullLabel} ${percentText(disk.usedFraction)} used, ${storagePairText(disk.usedBytes, disk.totalBytes)}"
+        if (disk.totalBytes > 0) {
+            "Disk ${disk.fullLabel}, ${formatBytes(disk.usedBytes)} used, " +
+                "${formatBytes(disk.freeBytes)} free, ${formatBytes(disk.totalBytes)} total"
+        } else "Disk ${disk.fullLabel}, usage unavailable"
+    }
+    Widget.CPU, Widget.GPU -> {
+        val value = if (tile.widget == Widget.CPU) stats.cpuTempC else stats.gpuTempC
+        val temperature = if (value == null) "temperature unavailable" else temperatureText(value)
+        "${tile.widget.label} ${percentText(meterValue(tile.widget, stats))}, $temperature"
     }
     else -> tile.widget.label + " " + percentText(meterValue(tile.widget, stats))
 }

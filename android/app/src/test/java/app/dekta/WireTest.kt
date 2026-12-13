@@ -2,6 +2,7 @@ package app.dekta
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -57,7 +58,7 @@ class WireTest {
         assertTrue(Action.Volume(VolumeOperation.Set).isFader())
         assertFalse(Action.Volume(VolumeOperation.Up).isFader())
         assertTrue(Action.AppVolume("chrome.exe", VolumeOperation.Set).isFader())
-        assertFalse(Action.MicMute.isFader())
+        assertFalse(Action.MicMute().isFader())
     }
 
     @Test
@@ -111,5 +112,42 @@ class WireTest {
         assertEquals(100L, legacyStats.diskFreeBytes)
         assertEquals(400L, legacyStats.diskTotalBytes)
         assertTrue(legacyStats.disks.isEmpty())
+    }
+
+    @Test
+    fun commandCwdValidationAndRoundTrip() {
+        val cmd: Action = Action.Command("git", listOf("status"), cwd = "C:\\repo")
+        assertTrue(cmd.valid())
+        assertEquals(cmd, WireJson.decodeFromString<Action>(WireJson.encodeToString<Action>(cmd)))
+
+        assertFalse(Action.Command("git", emptyList(), cwd = "   ").valid())
+        assertFalse(Action.Command("git", emptyList(), cwd = "bad\u0000dir").valid())
+        assertFalse(Action.Command("git", emptyList(), cwd = "x".repeat(2049)).valid())
+    }
+
+    @Test
+    fun gpuVramFractionUsesPrimaryAdapter() {
+        assertNull(gpuVramFraction(Event.Stats()))
+        assertNull(
+            gpuVramFraction(
+                Event.Stats(
+                    gpuAdapters = listOf(Event.GpuAdapterStats(name = "iGPU", dedicatedTotalBytes = 0L, dedicatedUsedBytes = 0L)),
+                ),
+            ),
+        )
+        assertNull(
+            gpuVramFraction(
+                Event.Stats(
+                    gpuAdapters = listOf(Event.GpuAdapterStats(name = "dGPU", dedicatedTotalBytes = 8_000_000_000L, dedicatedUsedBytes = null)),
+                ),
+            ),
+        )
+        val stats = Event.Stats(
+            gpuAdapters = listOf(
+                Event.GpuAdapterStats(name = "iGPU", dedicatedTotalBytes = 512_000_000L, dedicatedUsedBytes = 256_000_000L),
+                Event.GpuAdapterStats(name = "dGPU", dedicatedTotalBytes = 8_000_000_000L, dedicatedUsedBytes = 2_000_000_000L),
+            ),
+        )
+        assertEquals(0.25f, gpuVramFraction(stats)!!, 0.0001f)
     }
 }

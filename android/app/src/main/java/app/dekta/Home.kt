@@ -48,8 +48,11 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.automirrored.rounded.NoteAdd
+import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.automirrored.outlined.NoteAdd
+import androidx.compose.material.icons.automirrored.outlined.Redo
+import androidx.compose.material.icons.automirrored.outlined.Undo
+import androidx.compose.material.icons.outlined.*
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -60,9 +63,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
@@ -76,7 +82,6 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
-import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -86,6 +91,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.zIndex
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.delay
@@ -132,6 +139,7 @@ fun DeckHome(
     var profiles by rememberSaveable { mutableStateOf(false) }
     var profileMenu by remember { mutableStateOf(false) }
     var pairing by rememberSaveable { mutableStateOf(false) }
+    var mixer by rememberSaveable { mutableStateOf(false) }
     var scan by rememberSaveable { mutableStateOf(false) }
     var fullscreen by rememberSaveable { mutableStateOf(false) }
     var handledPairingRequest by rememberSaveable { mutableIntStateOf(0) }
@@ -140,6 +148,8 @@ fun DeckHome(
     var tileEditor by remember { mutableStateOf<EditTile?>(null) }
     var pageEditor by remember { mutableStateOf<Page?>(null) }
     var pendingPower by remember { mutableStateOf<Triple<Tile, Action, Boolean?>?>(null) }
+    val canUndo by model.canUndo.collectAsStateWithLifecycle()
+    val canRedo by model.canRedo.collectAsStateWithLifecycle()
     val editing = heldProfile != null
     val motion = rememberMotionEnabled()
 
@@ -282,8 +292,9 @@ fun DeckHome(
     }
 
     Box(Modifier.fillMaxSize()) {
+        val tokens = LocalDektaColors.current
         Scaffold(
-        containerColor = MaterialTheme.colorScheme.surface,
+        containerColor = tokens.background,
         contentWindowInsets = WindowInsets.systemBars.union(
             WindowInsets.displayCutout.only(WindowInsetsSides.Top + WindowInsetsSides.Bottom + WindowInsetsSides.End),
         ),
@@ -298,8 +309,6 @@ fun DeckHome(
             }
         },
     ) { innerPadding ->
-        val layoutDirection = LocalLayoutDirection.current
-        val cutoutLeft = WindowInsets.displayCutout.asPaddingValues().calculateLeftPadding(layoutDirection)
         key(profile.id, folders.toList(), anchor, navigationRevision) {
             val initialPage = pages.indexOfFirst { it.id == anchor }.coerceAtLeast(0)
             val pager = rememberPagerState(initialPage) { pages.size }
@@ -343,21 +352,30 @@ fun DeckHome(
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(innerPadding)
+                    .consumeWindowInsets(innerPadding)
                     .onGloballyPositioned { overlayCoords = it },
             ) {
-                Row(modifier = Modifier.fillMaxSize()) {
-                    LeftEdgeRail(
-                        cutoutLeft = cutoutLeft,
-                        fullscreen = fullscreen,
-                        onToggleFullscreen = { fullscreen = !fullscreen },
-                        pages = pages,
-                        currentPage = pager.currentPage,
-                        onSelectPage = { idx -> scope.launch { pager.animateScrollToPage(idx) } },
-                        link = link,
-                        connection = connection,
-                        onOpenPairing = { pairing = true },
-                        motion = motion,
-                    )
+                val selectPage: (Int) -> Unit = { idx -> scope.launch { pager.animateScrollToPage(idx) } }
+                Row(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .then(
+                            if (fullscreen) Modifier
+                            else Modifier.windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Start)),
+                        ),
+                ) {
+                    if (fullscreen) {
+                        LeftEdgeRail(
+                            onToggleFullscreen = { fullscreen = false },
+                            pages = pages,
+                            currentPage = pager.currentPage,
+                            onSelectPage = selectPage,
+                            link = link,
+                            connection = connection,
+                            onOpenPairing = { pairing = true },
+                            motion = motion,
+                        )
+                    }
 
                     Box(
                         modifier = Modifier
@@ -477,7 +495,6 @@ fun DeckHome(
                             )
                         }
 
-                        // Transparent floating overlay bar above the grid (no black obstruction behind pills!)
                         if (topBarT > 0.01f) {
                             LookaheadScope {
                                 val syncBounds = remember(motion) {
@@ -485,91 +502,99 @@ fun DeckHome(
                                         if (motion) spring(dampingRatio = 0.80f, stiffness = 460f) else snap()
                                     }
                                 }
-                                Row(
+                                val fadeDepth = 28.dp
+                                Column(
                                     modifier = Modifier
                                         .align(Alignment.TopCenter)
                                         .fillMaxWidth()
                                         .zIndex(10f)
                                         .graphicsLayer {
                                             alpha = topBarT.coerceIn(0f, 1f)
-                                            translationY = -(1f - topBarT) * with(density) { 64.dp.toPx() }
-                                            val s = 0.94f + 0.06f * topBarT
-                                            scaleX = s
-                                            scaleY = s
+                                            translationY = -(1f - topBarT) * size.height
                                         }
-                                        .padding(start = 4.dp, end = 10.dp, top = 8.dp),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically,
+                                        .drawWithCache {
+                                            val barHeight = (size.height - fadeDepth.toPx()).coerceAtLeast(0f)
+                                            val fadeStart = barHeight / 2f
+                                            val solidBar = Size(size.width, barHeight)
+                                            val tileGap = (local.preferences.tileGapDp.coerceIn(4, 24).dp + 2.dp).toPx()
+                                            val fadeInDistance = Spacing.sm.toPx()
+                                            val edgeFade = Brush.verticalGradient(
+                                                0f to tokens.background,
+                                                0.55f to tokens.background.copy(alpha = 0.72f),
+                                                1f to tokens.background.copy(alpha = 0f),
+                                                startY = fadeStart,
+                                                endY = size.height,
+                                            )
+                                            onDrawBehind {
+                                                val current = pager.currentPage.coerceIn(pages.indices)
+                                                val top = pagerBoundsRoot.top + fadeStart
+                                                val bottom = pagerBoundsRoot.top + barHeight
+                                                val metrics = gridMetrics[pages[current].id]
+                                                val overlap = metrics?.layout?.maxOfOrNull { item ->
+                                                    val tileTop = metrics.rootOrigin.y + item.y * metrics.rowStep
+                                                    val tileBottom = tileTop + item.h * metrics.rowStep - tileGap
+                                                    minOf(bottom, tileBottom) - maxOf(top, tileTop)
+                                                } ?: 0f
+                                                val fade = (overlap / fadeInDistance).coerceIn(0f, 1f)
+                                                if (fade < 1f) {
+                                                    drawRect(tokens.background, size = solidBar, alpha = 1f - fade)
+                                                }
+                                                if (fade > 0f) drawRect(edgeFade, alpha = fade)
+                                            }
+                                        },
                                 ) {
-                                    // Left Floating Pill: Back + Profile + Page Name
-                                    Surface(
-                                        shape = CircleShape,
-                                        color = MaterialTheme.colorScheme.surfaceContainer,
-                                        shadowElevation = 6.dp,
-                                        modifier = Modifier
-                                            .widthIn(max = 380.dp)
-                                            .animateBounds(this@LookaheadScope, boundsTransform = syncBounds),
-                                    ) {
                                         Row(
                                             modifier = Modifier
-                                                .height(48.dp)
-                                                .padding(horizontal = 6.dp),
-                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                .fillMaxWidth()
+                                                .padding(start = 4.dp, end = 10.dp, top = 8.dp, bottom = 4.dp),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
                                             verticalAlignment = Alignment.CenterVertically,
                                         ) {
-                                            if (folders.isNotEmpty()) {
-                                                val (backInteraction, backScale) = rememberLiquidPress()
-                                                Surface(
-                                                    onClick = ::exitFolder,
-                                                    interactionSource = backInteraction,
-                                                    shape = CircleShape,
-                                                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                                                    modifier = Modifier
-                                                        .size(36.dp)
-                                                        .animateBounds(this@LookaheadScope, boundsTransform = syncBounds)
-                                                        .graphicsLayer {
-                                                            scaleX = backScale.value
-                                                            scaleY = backScale.value
-                                                        },
+                                    // Left: Back + Deck dropdown tab + Page tab
+                                    val tokens = LocalDektaColors.current
+                                    Row(
+                                        modifier = Modifier
+                                            .height(48.dp)
+                                            .widthIn(max = 380.dp)
+                                            .animateBounds(this@LookaheadScope, boundsTransform = syncBounds),
+                                        horizontalArrangement = Arrangement.spacedBy(Spacing.xs),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        if (folders.isNotEmpty()) {
+                                            IconAction(
+                                                icon = Icons.AutoMirrored.Outlined.ArrowBack,
+                                                contentDescription = "Back",
+                                                onClick = ::exitFolder,
+                                            )
+                                        }
+                                        Box(
+                                            modifier = Modifier.animateBounds(this@LookaheadScope, boundsTransform = syncBounds),
+                                        ) {
+                                            Surface(
+                                                onClick = { profileMenu = true },
+                                                shape = RoundedCornerShape(DektaRadii.control),
+                                                color = tokens.accentContainer,
+                                                contentColor = tokens.onSurface,
+                                                tonalElevation = 0.dp,
+                                                shadowElevation = 0.dp,
+                                                modifier = Modifier
+                                                    .heightIn(min = 36.dp)
+                                                    .widthIn(max = 172.dp),
+                                            ) {
+                                                Row(
+                                                    Modifier.padding(start = 12.dp, end = 8.dp, top = 6.dp, bottom = 6.dp),
+                                                    horizontalArrangement = Arrangement.spacedBy(Spacing.xs),
+                                                    verticalAlignment = Alignment.CenterVertically,
                                                 ) {
-                                                    Box(contentAlignment = Alignment.Center) {
-                                                        Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Back", Modifier.size(18.dp))
-                                                    }
+                                                    Text(
+                                                        text = profile.name,
+                                                        style = DektaText.supporting,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis,
+                                                    )
+                                                    Icon(Icons.Outlined.ArrowDropDown, null, Modifier.size(18.dp))
                                                 }
                                             }
-                                            Box(
-                                                modifier = Modifier.animateBounds(this@LookaheadScope, boundsTransform = syncBounds),
-                                            ) {
-                                                val (profileInteraction, profileScale) = rememberLiquidPress()
-                                                Surface(
-                                                    onClick = { profileMenu = true },
-                                                    interactionSource = profileInteraction,
-                                                    shape = CircleShape,
-                                                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                                                    contentColor = MaterialTheme.colorScheme.onSurface,
-                                                    modifier = Modifier
-                                                        .height(36.dp)
-                                                        .widthIn(max = 172.dp)
-                                                        .graphicsLayer {
-                                                            scaleX = profileScale.value
-                                                            scaleY = profileScale.value
-                                                        },
-                                                ) {
-                                                    Row(
-                                                        Modifier.padding(start = 14.dp, end = 10.dp),
-                                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                                        verticalAlignment = Alignment.CenterVertically,
-                                                    ) {
-                                                        Text(
-                                                            text = profile.name,
-                                                            style = MaterialTheme.typography.labelLarge,
-                                                            fontWeight = FontWeight.SemiBold,
-                                                            maxLines = 1,
-                                                            overflow = TextOverflow.Ellipsis,
-                                                        )
-                                                        Icon(Icons.Rounded.ArrowDropDown, null, Modifier.size(18.dp))
-                                                    }
-                                                }
                                                 var pendingPreset by remember { mutableStateOf<DeckPreset?>(null) }
                                                 DropdownMenu(
                                                     expanded = profileMenu,
@@ -616,13 +641,21 @@ fun DeckHome(
                                                         modifier = Modifier.padding(vertical = 4.dp),
                                                         color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f),
                                                     )
+                                                    DropdownMenuItem(
+                                                        text = { Text("Save as custom deck") },
+                                                        leadingIcon = { Icon(Icons.Rounded.BookmarkAdd, null, Modifier.size(18.dp)) },
+                                                        onClick = {
+                                                            profileMenu = false
+                                                            model.saveCustomDeck(profile.id)
+                                                        },
+                                                    )
                                                     Text(
                                                         text = "Deck presets",
                                                         style = MaterialTheme.typography.labelSmall,
                                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                                         modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
                                                     )
-                                                    DeckPresets.all().forEach { preset ->
+                                                    (local.customDecks + DeckPresets.all()).forEach { preset ->
                                                         DropdownMenuItem(
                                                             text = {
                                                                 Column {
@@ -687,7 +720,7 @@ fun DeckHome(
                                                                 onClick = {
                                                                     folders = emptyList()
                                                                     selectedTileId = null
-                                                                    model.applyPreset(preset)
+                                                                    model.applyPreset(preset, profile.id)
                                                                     pendingPreset = null
                                                                 },
                                                             ) { Text("Apply") }
@@ -699,41 +732,36 @@ fun DeckHome(
                                                 }
                                             }
 
-                                            // Continuous C1 interruption-safe page title driven directly by pager scroll fraction + parallel edit color
-                                            val pagePillBg = lerp(
-                                                Color.Transparent,
-                                                MaterialTheme.colorScheme.primaryContainer,
-                                                editT.coerceIn(0f, 1f),
-                                            )
-                                            val pagePillFg = lerp(
-                                                MaterialTheme.colorScheme.onSurfaceVariant,
-                                                MaterialTheme.colorScheme.onPrimaryContainer,
-                                                editT.coerceIn(0f, 1f),
-                                            )
-                                            val (pageInteraction, pageScale) = rememberLiquidPress()
+                                        // Continuous C1 interruption-safe page title driven directly by pager scroll fraction + parallel edit color
+                                        var pageMenu by remember { mutableStateOf(false) }
+                                        val pagePillBg = lerp(
+                                            Color.Transparent,
+                                            tokens.accentContainer,
+                                            editT.coerceIn(0f, 1f),
+                                        )
+                                        val pagePillFg = lerp(
+                                            tokens.onSurfaceVariant,
+                                            tokens.accent,
+                                            editT.coerceIn(0f, 1f),
+                                        )
+                                        Box(
+                                            modifier = Modifier.animateBounds(this@LookaheadScope, boundsTransform = syncBounds),
+                                        ) {
                                             Surface(
-                                                onClick = { if (editing) pageEditor = page },
-                                                enabled = editing,
-                                                interactionSource = pageInteraction,
-                                                shape = CircleShape,
+                                                onClick = {
+                                                    if (editing) pageEditor = page
+                                                    else if (pages.size > 1) pageMenu = true
+                                                },
+                                                shape = RoundedCornerShape(DektaRadii.control),
                                                 color = pagePillBg,
                                                 contentColor = pagePillFg,
-                                                modifier = Modifier
-                                                    .height(36.dp)
-                                                    .animateBounds(this@LookaheadScope, boundsTransform = syncBounds)
-                                                    .graphicsLayer {
-                                                        if (editing) {
-                                                            scaleX = pageScale.value
-                                                            scaleY = pageScale.value
-                                                        }
-                                                    },
+                                                tonalElevation = 0.dp,
+                                                shadowElevation = 0.dp,
+                                                modifier = Modifier.height(36.dp),
                                             ) {
                                                 Row(
-                                                    modifier = Modifier.padding(
-                                                        start = 6.dp + 6.dp * editT.coerceIn(0f, 1f),
-                                                        end = 12.dp,
-                                                    ),
-                                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                                    modifier = Modifier.padding(horizontal = Spacing.md),
+                                                    horizontalArrangement = Arrangement.spacedBy(Spacing.xs),
                                                     verticalAlignment = Alignment.CenterVertically,
                                                 ) {
                                                     val scrollPos = (pager.currentPage + pager.currentPageOffsetFraction)
@@ -754,171 +782,157 @@ fun DeckHome(
                                                             val delta = idx - scrollPos
                                                             Text(
                                                                 text = pages[idx].name,
-                                                                style = MaterialTheme.typography.labelLarge,
-                                                                fontWeight = if (editT > 0.5f) FontWeight.SemiBold else FontWeight.Medium,
+                                                                style = DektaText.supporting,
                                                                 maxLines = 1,
                                                                 overflow = TextOverflow.Ellipsis,
                                                                 modifier = Modifier.graphicsLayer {
                                                                     translationY = delta * slotPx
                                                                     alpha = (1f - kotlin.math.abs(delta) * 1.25f).coerceIn(0f, 1f)
-                                                                    val s = 1f - kotlin.math.abs(delta) * 0.08f
-                                                                    scaleX = s
-                                                                    scaleY = s
                                                                 },
                                                             )
                                                         }
                                                     }
                                                     if (editT > 0.02f) {
                                                         Icon(
-                                                            Icons.Rounded.Edit,
+                                                            Icons.Outlined.Edit,
                                                             contentDescription = null,
                                                             modifier = Modifier
                                                                 .size(14.dp)
-                                                                .graphicsLayer {
-                                                                    alpha = editT.coerceIn(0f, 1f)
-                                                                    val s = 0.6f + 0.4f * editT
-                                                                    scaleX = s
-                                                                    scaleY = s
-                                                                },
+                                                                .graphicsLayer { alpha = editT.coerceIn(0f, 1f) },
                                                         )
                                                     }
+                                                }
+                                            }
+                                            DropdownMenu(
+                                                expanded = pageMenu,
+                                                onDismissRequest = { pageMenu = false },
+                                                shape = RoundedCornerShape(DektaRadii.control),
+                                                containerColor = tokens.surface,
+                                                shadowElevation = 0.dp,
+                                            ) {
+                                                pages.forEachIndexed { idx, item ->
+                                                    val current = idx == pager.currentPage
+                                                    DropdownMenuItem(
+                                                        text = {
+                                                            Row(
+                                                                horizontalArrangement = Arrangement.spacedBy(Spacing.sm),
+                                                                verticalAlignment = Alignment.CenterVertically,
+                                                            ) {
+                                                                Text(
+                                                                    text = item.name,
+                                                                    style = DektaText.rowTitle,
+                                                                    color = if (current) tokens.accent else tokens.onSurface,
+                                                                    modifier = Modifier.weight(1f, fill = false),
+                                                                )
+                                                                Text(
+                                                                    text = "${item.tiles.size}",
+                                                                    style = DektaText.caption.copy(fontFeatureSettings = "tnum"),
+                                                                    color = tokens.onSurfaceVariant,
+                                                                )
+                                                            }
+                                                        },
+                                                        leadingIcon = if (current) {
+                                                            { Icon(Icons.Outlined.Check, null, tint = tokens.accent, modifier = Modifier.size(18.dp)) }
+                                                        } else null,
+                                                        onClick = {
+                                                            pageMenu = false
+                                                            scope.launch { pager.animateScrollToPage(idx) }
+                                                        },
+                                                    )
                                                 }
                                             }
                                         }
                                     }
 
-                                    // Right Floating Pill: Add Page + Edit + Fullscreen + Settings + Status
-                                    Surface(
-                                        shape = CircleShape,
-                                        color = MaterialTheme.colorScheme.surfaceContainer,
-                                        shadowElevation = 6.dp,
+                                    // Right: Undo + Redo + Add Page + Edit + Mixer + Fullscreen + Settings + StatusIndicator
+                                    Row(
+                                        modifier = Modifier.height(48.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(Spacing.xs),
+                                        verticalAlignment = Alignment.CenterVertically,
                                     ) {
-                                        Row(
-                                            modifier = Modifier
-                                                .height(48.dp)
-                                                .padding(horizontal = 6.dp),
-                                            horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
+                                        AnimatedVisibility(
+                                            visible = editing && canUndo,
+                                            enter = fadeIn(tween(120)),
+                                            exit = fadeOut(tween(100)),
                                         ) {
-                                            // The pill grows with this button instead of after it, so nothing clips.
-                                            AnimatedVisibility(
-                                                visible = editing && pages.size < 32,
-                                                enter = expandHorizontally(
-                                                    animationSpec = spring(dampingRatio = 0.82f, stiffness = 420f),
-                                                    expandFrom = Alignment.CenterHorizontally,
-                                                ) + fadeIn(tween(120)),
-                                                exit = shrinkHorizontally(
-                                                    animationSpec = spring(dampingRatio = 0.9f, stiffness = 520f),
-                                                    shrinkTowards = Alignment.CenterHorizontally,
-                                                ) + fadeOut(tween(100)),
-                                            ) {
-                                                val (addInteraction, addScale) = rememberLiquidPress()
-                                                Surface(
-                                                    onClick = {
-                                                        val taken = pages.map { it.name.trim().lowercase() }.toSet()
-                                                        var next = pages.size + 1
-                                                        while ("page $next" in taken) next++
-                                                        val added = Page(name = "Page $next")
-                                                        model.pages(profile.id, folders) { it + added }
-                                                        anchor = added.id
-                                                    },
-                                                    interactionSource = addInteraction,
-                                                    shape = CircleShape,
-                                                    color = Color.Transparent,
-                                                    contentColor = MaterialTheme.colorScheme.onSurface,
-                                                    modifier = Modifier
-                                                        .size(36.dp)
-                                                        .graphicsLayer {
-                                                            scaleX = addScale.value
-                                                            scaleY = addScale.value
-                                                        },
-                                                ) {
-                                                    Box(contentAlignment = Alignment.Center) {
-                                                        Icon(Icons.AutoMirrored.Rounded.NoteAdd, "Add page", Modifier.size(20.dp))
-                                                    }
-                                                }
-                                            }
-                                            val (editInteraction, editScale) = rememberLiquidPress()
-                                            val editBg = lerp(Color.Transparent, MaterialTheme.colorScheme.primary, editT.coerceIn(0f, 1f))
-                                            val editFg = lerp(MaterialTheme.colorScheme.onSurface, MaterialTheme.colorScheme.onPrimary, editT.coerceIn(0f, 1f))
-                                            Surface(
-                                                onClick = { heldProfile = if (editing) null else profile.id },
-                                                interactionSource = editInteraction,
-                                                shape = CircleShape,
-                                                color = editBg,
-                                                contentColor = editFg,
-                                                modifier = Modifier
-                                                    .size(36.dp)
-                                                    .animateBounds(this@LookaheadScope, boundsTransform = syncBounds)
-                                                    .graphicsLayer {
-                                                        scaleX = editScale.value
-                                                        scaleY = editScale.value
-                                                    }
-                                                    .semantics { contentDescription = if (editing) "Finish editing" else "Edit deck" },
-                                            ) {
-                                                Box(contentAlignment = Alignment.Center) {
-                                                    AnimatedContent(
-                                                        targetState = editing,
-                                                        transitionSpec = {
-                                                            (fadeIn(tween(170)) + scaleIn(tween(170), initialScale = 0.7f)) togetherWith
-                                                                (fadeOut(tween(120)) + scaleOut(tween(120), targetScale = 0.7f))
-                                                        },
-                                                        label = "Edit toggle",
-                                                    ) { active ->
-                                                        Icon(
-                                                            imageVector = if (active) Icons.Rounded.Check else Icons.Rounded.Edit,
-                                                            contentDescription = null,
-                                                            modifier = Modifier.size(19.dp),
-                                                        )
-                                                    }
-                                                }
-                                            }
-                                            val (fsInteraction, fsScale) = rememberLiquidPress()
-                                            Surface(
-                                                onClick = { fullscreen = true },
-                                                interactionSource = fsInteraction,
-                                                shape = CircleShape,
-                                                color = Color.Transparent,
-                                                contentColor = MaterialTheme.colorScheme.onSurface,
-                                                modifier = Modifier
-                                                    .size(36.dp)
-                                                    .animateBounds(this@LookaheadScope, boundsTransform = syncBounds)
-                                                    .graphicsLayer {
-                                                        scaleX = fsScale.value
-                                                        scaleY = fsScale.value
-                                                    },
-                                            ) {
-                                                Box(contentAlignment = Alignment.Center) {
-                                                    Icon(Icons.Rounded.Fullscreen, "Full screen", Modifier.size(20.dp))
-                                                }
-                                            }
-                                            val (settingsInteraction, settingsScale) = rememberLiquidPress()
-                                            Surface(
-                                                onClick = openSettings,
-                                                interactionSource = settingsInteraction,
-                                                shape = CircleShape,
-                                                color = Color.Transparent,
-                                                contentColor = MaterialTheme.colorScheme.onSurface,
-                                                modifier = Modifier
-                                                    .size(36.dp)
-                                                    .animateBounds(this@LookaheadScope, boundsTransform = syncBounds)
-                                                    .graphicsLayer {
-                                                        scaleX = settingsScale.value
-                                                        scaleY = settingsScale.value
-                                                    },
-                                            ) {
-                                                Box(contentAlignment = Alignment.Center) {
-                                                    Icon(Icons.Rounded.Settings, "Settings", Modifier.size(20.dp))
-                                                }
-                                            }
-                                            LinkPill(
-                                                link = link,
-                                                connection = connection,
-                                                modifier = Modifier.animateBounds(this@LookaheadScope, boundsTransform = syncBounds),
-                                                click = { pairing = true },
+                                            IconAction(
+                                                icon = Icons.AutoMirrored.Outlined.Undo,
+                                                contentDescription = "Undo",
+                                                onClick = {
+                                                    selectedTileId = null
+                                                    model.undo()
+                                                },
                                             )
                                         }
+                                        AnimatedVisibility(
+                                            visible = editing && canRedo,
+                                            enter = fadeIn(tween(120)),
+                                            exit = fadeOut(tween(100)),
+                                        ) {
+                                            IconAction(
+                                                icon = Icons.AutoMirrored.Outlined.Redo,
+                                                contentDescription = "Redo",
+                                                onClick = {
+                                                    selectedTileId = null
+                                                    model.redo()
+                                                },
+                                            )
+                                        }
+                                        AnimatedVisibility(
+                                            visible = editing && pages.size < 32,
+                                            enter = expandHorizontally(
+                                                animationSpec = tween(180),
+                                                expandFrom = Alignment.CenterHorizontally,
+                                            ) + fadeIn(tween(120)),
+                                            exit = shrinkHorizontally(
+                                                animationSpec = tween(150),
+                                                shrinkTowards = Alignment.CenterHorizontally,
+                                            ) + fadeOut(tween(100)),
+                                        ) {
+                                            IconAction(
+                                                icon = Icons.AutoMirrored.Outlined.NoteAdd,
+                                                contentDescription = "Add page",
+                                                onClick = {
+                                                    val taken = pages.map { it.name.trim().lowercase() }.toSet()
+                                                    var next = pages.size + 1
+                                                    while ("page $next" in taken) next++
+                                                    val added = Page(name = "Page $next")
+                                                    model.pages(profile.id, folders) { it + added }
+                                                    anchor = added.id
+                                                },
+                                            )
+                                        }
+                                        IconAction(
+                                            icon = if (editing) Icons.Outlined.Check else Icons.Outlined.Edit,
+                                            contentDescription = if (editing) "Finish editing" else "Edit deck",
+                                            tint = if (editing) tokens.accent else tokens.onSurfaceVariant,
+                                            onClick = { heldProfile = if (editing) null else profile.id },
+                                        )
+                                        IconAction(
+                                            icon = Icons.Outlined.GraphicEq,
+                                            contentDescription = "Audio mixer",
+                                            onClick = { mixer = true },
+                                        )
+                                        IconAction(
+                                            icon = Icons.Outlined.Fullscreen,
+                                            contentDescription = "Full screen",
+                                            onClick = { fullscreen = true },
+                                        )
+                                        IconAction(
+                                            icon = Icons.Outlined.Settings,
+                                            contentDescription = "Settings",
+                                            onClick = openSettings,
+                                        )
+                                        if (!fullscreen) {
+                                            DeckPagerControl(pages, pager.currentPage, selectPage, motion)
+                                        }
+                                        StatusIndicator(
+                                            link = link,
+                                            onClick = { pairing = true },
+                                        )
                                     }
+                                        }
+                                        Spacer(Modifier.height(fadeDepth))
                                 }
                             }
                         }
@@ -954,138 +968,24 @@ fun DeckHome(
     }
 
     if (pairing) {
-        val problem = link.problem
-        val status = problem ?: when (link.status) {
-            LinkStatus.Offline -> "Disconnected"
-            LinkStatus.Connecting -> "Connecting"
-            LinkStatus.Waiting -> "Approve on PC"
-            LinkStatus.Online -> "Connected"
-        }
-        val statusIcon = when {
-            problem != null -> Icons.Rounded.Warning
-            link.status == LinkStatus.Online -> Icons.Rounded.CheckCircle
-            link.status == LinkStatus.Waiting -> Icons.Rounded.HourglassTop
-            link.status == LinkStatus.Connecting -> Icons.Rounded.Sync
-            else -> Icons.Rounded.LinkOff
-        }
-        val containerColor = when {
-            problem != null -> MaterialTheme.colorScheme.errorContainer
-            link.status == LinkStatus.Online -> Tint.Lime.palette().container
-            link.status == LinkStatus.Waiting -> Tint.Amber.palette().container
-            else -> MaterialTheme.colorScheme.surfaceContainerHighest
-        }
-        val contentColor = when {
-            problem != null -> MaterialTheme.colorScheme.onErrorContainer
-            link.status == LinkStatus.Online -> Tint.Lime.palette().onContainer
-            link.status == LinkStatus.Waiting -> Tint.Amber.palette().onContainer
-            else -> MaterialTheme.colorScheme.onSurfaceVariant
-        }
-        DektaDialog(
-            title = "PC connection",
+        PcConnectionDialog(
+            link = link,
+            foreground = foreground,
+            local = local,
             dismiss = { pairing = false },
-            icon = { Icon(statusIcon, null, tint = contentColor) },
-            sideActions = {
-                val exit = rememberDialogExit()
-                ConjoinedActionStack(
-                    items = buildList {
-                        add(
-                            DialogActionItem(
-                                label = "Scan QR",
-                                icon = Icons.Rounded.QrCodeScanner,
-                                prominent = true,
-                                onClick = { exit(::beginScan) },
-                            ),
-                        )
-                        if (link.needsLanPermission) {
-                            add(
-                                DialogActionItem(
-                                    label = "Allow LAN",
-                                    icon = Icons.Rounded.Wifi,
-                                    onClick = { exit(requestNetwork) },
-                                ),
-                            )
-                        } else if (link.status != LinkStatus.Waiting && local.pairing != null && link.status != LinkStatus.Online) {
-                            add(
-                                DialogActionItem(
-                                    label = "Retry",
-                                    icon = Icons.Rounded.Refresh,
-                                    onClick = model::retry,
-                                ),
-                            )
-                        }
-                        add(
-                            DialogActionItem(
-                                label = "Close",
-                                icon = Icons.Rounded.Close,
-                                onClick = { exit { pairing = false } },
-                            ),
-                        )
-                    },
-                )
-            },
-        ) {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Surface(
-                    shape = MaterialTheme.shapes.medium,
-                    color = containerColor,
-                    contentColor = contentColor,
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Text(
-                        text = status,
-                        style = MaterialTheme.typography.bodyMedium,
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
-                    )
-                }
-                if (local.hosts.isNotEmpty()) {
-                    Text(
-                        text = "Saved PCs",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        local.hosts.forEach { host ->
-                            val active = host.pairing.hostId == local.pairing?.hostId
-                            val subtitle = if (host.pairing.usbOnly) "USB" else host.pairing.addresses.firstOrNull() ?: "LAN"
-                            Surface(
-                                onClick = { if (!active) model.selectHost(host.pairing.hostId) },
-                                shape = MaterialTheme.shapes.medium,
-                                color = if (active) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh,
-                                contentColor = if (active) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurface,
-                                modifier = Modifier.fillMaxWidth(),
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                ) {
-                                    Icon(Icons.Rounded.Computer, null, modifier = Modifier.size(18.dp))
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = host.displayName(),
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                        Text(
-                                            text = subtitle,
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = if (active) MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.78f) else MaterialTheme.colorScheme.onSurfaceVariant,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                    }
-                                    if (active) {
-                                        Icon(Icons.Rounded.Check, "Active", modifier = Modifier.size(18.dp))
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
+            onScan = { pairing = false; beginScan() },
+            onRequestNetwork = { pairing = false; requestNetwork() },
+            onRetry = model::retry,
+            onSelectHost = model::selectHost,
+        )
+    }
+
+    if (mixer) {
+        AudioMixerDialog(
+            connection = connection,
+            online = link.status == LinkStatus.Online,
+            dismiss = { mixer = false },
+        )
     }
 
     if (scan) {
@@ -1117,6 +1017,11 @@ fun DeckHome(
                     profiles = false
                 },
                 save = model::profile,
+                duplicate = { id ->
+                    model.duplicateProfile(id)?.let { created ->
+                        if (editing) heldProfile = created.id
+                    }
+                },
                 delete = {
                     model.deleteProfile(it)
                     if (heldProfile == it) heldProfile = null
@@ -1135,9 +1040,17 @@ fun DeckHome(
                 val presetPaths = remember(profile.pages, pageId) {
                     pagePaths(profile.pages).filterNot { it.id == pageId }
                 }
+                val customTiles = remember(local.profiles, profile.id, folders.size, presetPaths) {
+                    collectReusableTiles(local, profile, folders.size, presetPaths)
+                }
                 TilePresetScreen(
                     paths = presetPaths,
                     depth = folders.size,
+                    connection = connection,
+                    customTiles = customTiles,
+                    cornerRadiusDp = local.preferences.tileCornerRadiusDp,
+                    showLabels = local.preferences.showLabels,
+                    gapDp = local.preferences.tileGapDp,
                     dismiss = { tilePresetsPageId = null },
                     onSelectPreset = { preset ->
                         tilePresetsPageId = null
@@ -1152,6 +1065,16 @@ fun DeckHome(
                     onCustomizePreset = { preset ->
                         tilePresetsPageId = null
                         tileEditor = EditTile(pageId, preset.tile.duplicate(), isNew = true)
+                    },
+                    onSelectTile = { selected ->
+                        tilePresetsPageId = null
+                        model.tiles(profile.id, folders, pageId) { tiles ->
+                            (tiles + selected.duplicate()).take(96)
+                        }
+                    },
+                    onCustomizeTile = { selected ->
+                        tilePresetsPageId = null
+                        tileEditor = EditTile(pageId, selected.duplicate(), isNew = true)
                     },
                     onCustomTile = {
                         tilePresetsPageId = null
@@ -1219,121 +1142,56 @@ fun DeckHome(
                             tileEditor = null
                         }
                     },
+                    pagesOnLevel = pages.filterNot { it.id == request.pageId },
+                    onMoveOrCopyToPage = existing?.let { tile ->
+                        { targetPageId, move ->
+                            model.copyOrMoveTile(profile.id, folders, request.pageId, targetPageId, tile, removeOriginal = move)
+                            if (move && selectedTileId == tile.id) selectedTileId = null
+                            tileEditor = null
+                            model.showNotice(if (move) "Moved tile" else "Copied tile")
+                        }
+                    },
                 )
             }
         }
     }
 
     pageEditor?.let { current ->
-        var name by remember(current.id) { mutableStateOf(current.name) }
-        var confirmDelete by remember(current.id) { mutableStateOf(false) }
-        val nameError = pageNameError(name, pages, current.id)
-        DektaDialog(
-            title = "Edit page",
+        PageEditorDialog(
+            current = current,
+            pages = pages,
             dismiss = { pageEditor = null },
-            sideActions = {
-                val exit = rememberDialogExit()
-                ConjoinedActionStack(
-                    items = buildList {
-                        add(
-                            DialogActionItem(
-                                label = if (nameError == null) "Save" else "Save (invalid)",
-                                icon = Icons.Rounded.Check,
-                                prominent = true,
-                                enabled = nameError == null,
-                                onClick = {
-                                    if (nameError != null) return@DialogActionItem
-                                    exit {
-                                        model.pages(profile.id, folders) { it.map { item -> if (item.id == current.id) item.copy(name = name.trim()) else item } }
-                                        pageEditor = null
-                                    }
-                                },
-                            ),
-                        )
-                        if (pages.size > 1) {
-                            add(
-                                DialogActionItem(
-                                    label = if (confirmDelete) "Confirm delete" else "Delete",
-                                    icon = Icons.Rounded.DeleteOutline,
-                                    destructive = true,
-                                    onClick = {
-                                        if (confirmDelete) {
-                                            exit {
-                                                model.pages(profile.id, folders) { it.filterNot { item -> item.id == current.id } }
-                                                anchor = pages.firstOrNull { it.id != current.id }?.id
-                                                pageEditor = null
-                                            }
-                                        } else confirmDelete = true
-                                    },
-                                ),
-                            )
-                        }
-                        add(
-                            DialogActionItem(
-                                label = "Cancel",
-                                icon = Icons.Rounded.Close,
-                                onClick = { exit { pageEditor = null } },
-                            ),
-                        )
-                    },
-                )
+            onRename = { renamed ->
+                model.pages(profile.id, folders) { it.map { item -> if (item.id == current.id) item.copy(name = renamed) else item } }
+                pageEditor = null
             },
-        ) {
-            DektaTextField(
-                label = "Page name",
-                value = name,
-                onValueChange = { name = it.take(32) },
-                modifier = Modifier.fillMaxWidth(),
-            )
-            if (nameError != null) {
-                Text(
-                    text = nameError,
-                    color = MaterialTheme.colorScheme.error,
-                    style = MaterialTheme.typography.labelMedium,
-                    modifier = Modifier.padding(top = 4.dp),
-                )
-            }
-        }
+            onDuplicate = {
+                model.duplicatePage(profile.id, folders, current.id)?.let { created ->
+                    anchor = created.id
+                }
+                pageEditor = null
+            },
+            onMove = { delta ->
+                model.movePage(profile.id, folders, current.id, delta)
+                anchor = current.id
+                pageEditor = null
+            },
+            onDelete = {
+                model.pages(profile.id, folders) { it.filterNot { item -> item.id == current.id } }
+                anchor = pages.firstOrNull { it.id != current.id }?.id
+                pageEditor = null
+            },
+        )
     }
 
     pendingPower?.let { (tile, action, customValue) ->
-        DektaDialog(
-            title = "Confirm power action",
+        PowerActionDialog(
             dismiss = { pendingPower = null },
-            icon = { Icon(Icons.Rounded.PowerSettingsNew, null, tint = MaterialTheme.colorScheme.error) },
-            sideActions = {
-                val exit = rememberDialogExit()
-                ConjoinedActionStack(
-                    items = listOf(
-                        DialogActionItem(
-                            label = "Run",
-                            icon = Icons.Rounded.PowerSettingsNew,
-                            destructive = true,
-                            onClick = {
-                                exit {
-                                    model.press(tile, action, customValue)
-                                    pendingPower = null
-                                }
-                            },
-                        ),
-                        DialogActionItem(
-                            label = "Cancel",
-                            icon = Icons.Rounded.Close,
-                            onClick = { exit { pendingPower = null } },
-                        ),
-                    ),
-                )
+            onConfirm = {
+                model.press(tile, action, customValue)
+                pendingPower = null
             },
-        ) {
-            Text(
-                text = "This action will lock or sleep your connected PC.",
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
+        )
     }
 }
-
-private fun Action.containsPower(): Boolean =
-    this is Action.Power || (this is Action.Sequence && steps.any { it is Action.Power })
 

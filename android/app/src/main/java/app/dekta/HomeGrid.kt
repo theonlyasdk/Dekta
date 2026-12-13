@@ -15,11 +15,13 @@ import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.animateBounds
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.MutableTransitionState
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.VectorConverter
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateOffsetAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.snap
@@ -60,10 +62,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -85,6 +91,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -113,16 +120,32 @@ internal data class ActiveDrag(
 
 internal data class GridItem(val tile: Tile, val x: Int, val y: Int, val w: Int, val h: Int)
 
-private fun positionTiles(tiles: List<Tile>, columns: Int): List<GridItem> {
-    val used = HashSet<Int>()
+private class CoordsRef(var value: LayoutCoordinates? = null)
+
+internal fun positionTiles(tiles: List<Tile>, columns: Int): List<GridItem> {
+    val used = java.util.BitSet()
     var cursor = 0
+    fun fits(at: Int, width: Int, height: Int): Boolean {
+        if (at % columns + width > columns) return false
+        for (row in 0 until height) {
+            val rowStart = at + row * columns
+            for (col in 0 until width) {
+                if (used.get(rowStart + col)) return false
+            }
+        }
+        return true
+    }
     return tiles.map { tile ->
         val width = tile.cols.coerceIn(1, columns)
         val height = tile.rows.coerceIn(1, 3)
-        while (cursor % columns + width > columns ||
-            (0 until height).any { row -> (0 until width).any { col -> cursor + row * columns + col in used } }) cursor++
+        while (!fits(cursor, width, height)) cursor++
         val item = GridItem(tile, cursor % columns, cursor / columns, width, height)
-        repeat(height) { row -> repeat(width) { col -> used.add(cursor + row * columns + col) } }
+        for (row in 0 until height) {
+            val rowStart = cursor + row * columns
+            for (col in 0 until width) {
+                used.set(rowStart + col)
+            }
+        }
         cursor += width
         item
     }
@@ -175,17 +198,21 @@ internal fun DeckGrid(
         val gap = tileGapDp.coerceIn(4, 24).dp
         val cellWidth = (gridWidth - gap * (columns - 1)) / columns
         val emptyTiles = page.tiles.isEmpty()
-        val itemList = remember(page.tiles, folders, editing) {
+        val motion = rememberMotionEnabled()
+        val showAddTile = (editing || emptyTiles) && page.tiles.size < 96
+        val addTileVisibility = remember(page.id) { MutableTransitionState(showAddTile) }
+        addTileVisibility.targetState = showAddTile
+        val keepAddTile = showAddTile || (motion && (addTileVisibility.currentState || !addTileVisibility.isIdle))
+        val itemList = remember(page.tiles, folders, keepAddTile) {
             buildList {
                 if (folders) add(Tile(BACK_TILE, "Back", icon = TileIcon(Glyph.Back), tint = Tint.Violet))
                 addAll(page.tiles)
-                if ((editing || emptyTiles) && page.tiles.size < 96) add(Tile(ADD_TILE, "Add tile", icon = TileIcon(Glyph.Plus)))
+                if (keepAddTile) add(Tile(ADD_TILE, "Add tile", icon = TileIcon(Glyph.Plus)))
             }
         }
         val layout = remember(itemList, columns) { positionTiles(itemList, columns) }
         val rows = layout.maxOfOrNull { it.y + it.h } ?: 1
         val headerClearance = 56.dp + screenPad
-        val motion = rememberMotionEnabled()
         val topReserve by animateDpAsState(
             targetValue = if (fullscreen) screenPad else headerClearance,
             animationSpec = if (motion) spring(dampingRatio = 0.84f, stiffness = 460f) else snap(),
@@ -196,7 +223,8 @@ internal fun DeckGrid(
         val contentHeight = cellHeight * rows + gap * (rows - 1)
         val vertical = rememberScrollState()
         val density = LocalDensity.current
-        var gridCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
+        val gridCoords = remember { CoordsRef() }
+        val lastReported = remember { object { var metrics: GridMetrics? = null } }
         val latestLayout by rememberUpdatedState(layout)
         val latestEditing by rememberUpdatedState(editing)
         val latestLockLayout by rememberUpdatedState(lockLayout)
@@ -212,18 +240,29 @@ internal fun DeckGrid(
         val columnStep = with(density) { (cellWidth + gap).toPx() }
         val emptyHome = emptyTiles && !folders
 
+        fun reportIfChanged(coords: LayoutCoordinates) {
+            val origin = coords.localToRoot(Offset.Zero)
+            val prev = lastReported.metrics
+            if (prev != null &&
+                prev.pageId == page.id &&
+                prev.rootOrigin == origin &&
+                prev.columnStep == columnStep &&
+                prev.rowStep == rowStep &&
+                prev.layout == layout
+            ) return
+            val next = GridMetrics(
+                pageId = page.id,
+                rootOrigin = origin,
+                columnStep = columnStep,
+                rowStep = rowStep,
+                layout = layout,
+            )
+            lastReported.metrics = next
+            onReportMetrics(next)
+        }
+
         LaunchedEffect(layout, columnStep, rowStep, page.id) {
-            gridCoords?.let {
-                onReportMetrics(
-                    GridMetrics(
-                        pageId = page.id,
-                        rootOrigin = it.localToRoot(Offset.Zero),
-                        columnStep = columnStep,
-                        rowStep = rowStep,
-                        layout = layout,
-                    ),
-                )
-            }
+            gridCoords.value?.let(::reportIfChanged)
         }
 
         // Only make the grid scrollable when its content is taller than the viewport,
@@ -251,29 +290,22 @@ internal fun DeckGrid(
                     .width(if (emptyHome) cellWidth else gridWidth)
                     .height(if (emptyHome) cellHeight else contentHeight)
                     .onGloballyPositioned { coords ->
-                        gridCoords = coords
-                        onReportMetrics(
-                            GridMetrics(
-                                pageId = page.id,
-                                rootOrigin = coords.localToRoot(Offset.Zero),
-                                columnStep = columnStep,
-                                rowStep = rowStep,
-                                layout = layout,
-                            ),
-                        )
+                        gridCoords.value = coords
+                        reportIfChanged(coords)
                     },
             ) {
-                layout.forEach { entry ->
+                val reorderSpec = if (motion) {
+                    spring<Offset>(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = 520f)
+                } else {
+                    snap()
+                }
+                for (entry in layout) {
                     val tile = entry.tile
+                    if (tile.id == ADD_TILE) continue
                     key(tile.id) {
-                        val isRealTile = tile.id != ADD_TILE && tile.id != BACK_TILE
+                        val isRealTile = tile.id != BACK_TILE
                         val origin = Offset(entry.x * columnStep, entry.y * rowStep)
                         val travel = remember { Animatable(origin, Offset.VectorConverter) }
-                        val reorderSpec = if (motion) {
-                            spring<Offset>(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = 520f)
-                        } else {
-                            snap()
-                        }
                         val isHeldByDrag = activeDragTileId == tile.id
                         LaunchedEffect(origin, isHeldByDrag, motion) {
                             if (!isHeldByDrag) {
@@ -289,7 +321,7 @@ internal fun DeckGrid(
                         }
                         val tileWidthDp = span(cellWidth, gap, entry.w)
                         val tileHeightDp = span(cellHeight, gap, entry.h) - 2.dp
-                        var tileCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
+                        val tileCoords = remember { CoordsRef() }
                         val position = Modifier
                             .graphicsLayer {
                                 translationX = travel.value.x
@@ -300,14 +332,14 @@ internal fun DeckGrid(
 
                         val gesture = if (isRealTile) {
                             Modifier
-                                .onGloballyPositioned { tileCoords = it }
+                                .onGloballyPositioned { tileCoords.value = it }
                                 .pointerInput(tile.id, page.id, tileWidthDp, tileHeightDp) {
                                     awaitEachGesture {
                                         val down = awaitFirstDown(requireUnconsumed = false)
                                         val startedInEdit = latestEditing
                                         if (latestLockLayout) return@awaitEachGesture
 
-                                        val startRoot = tileCoords?.localToRoot(down.position) ?: return@awaitEachGesture
+                                        val startRoot = tileCoords.value?.localToRoot(down.position) ?: return@awaitEachGesture
                                         var dragMoved = false
 
                                         if (!startedInEdit) {
@@ -330,6 +362,7 @@ internal fun DeckGrid(
                                             }
                                         } else {
                                             var lifted = false
+                                            var movedBeforeHold = false
                                             withTimeoutOrNull(viewConfiguration.longPressTimeoutMillis) {
                                                 var ev: PointerInputChange
                                                 do {
@@ -342,11 +375,12 @@ internal fun DeckGrid(
                                                         return@withTimeoutOrNull
                                                     }
                                                     if ((ev.position - down.position).getDistance() >= viewConfiguration.touchSlop) {
-                                                        dragMoved = true
+                                                        movedBeforeHold = true
                                                         return@withTimeoutOrNull
                                                     }
                                                 } while (ev.pressed)
                                             }
+                                            if (movedBeforeHold) return@awaitEachGesture
                                             if (lifted) {
                                                 // A tap in edit mode opens the tile dialog; holding drags instead.
                                                 onClick(tile)
@@ -354,9 +388,9 @@ internal fun DeckGrid(
                                             }
                                         }
 
-                                        val tileRootTopLeft = tileCoords?.localToRoot(Offset.Zero) ?: Offset.Zero
+                                        val tileRootTopLeft = tileCoords.value?.localToRoot(Offset.Zero) ?: Offset.Zero
                                         val startOverlayTopLeft = tileRootTopLeft - overlayOriginProvider()
-                                        val initialPtrRoot = tileCoords?.localToRoot(
+                                        val initialPtrRoot = tileCoords.value?.localToRoot(
                                             currentEvent.changes.firstOrNull { it.id == down.id }?.position ?: down.position,
                                         ) ?: startRoot
                                         val initialDisplacement = initialPtrRoot - startRoot
@@ -390,7 +424,7 @@ internal fun DeckGrid(
                                                     break
                                                 }
                                                 step.consume()
-                                                val ptrRoot = tileCoords?.localToRoot(step.position) ?: continue
+                                                val ptrRoot = tileCoords.value?.localToRoot(step.position) ?: continue
                                                 val disp = ptrRoot - startRoot
                                                 if (!dragMoved && disp.getDistance() >= viewConfiguration.touchSlop) {
                                                     dragMoved = true
@@ -473,9 +507,7 @@ internal fun DeckGrid(
                             tile = tile,
                             connection = connection,
                             localToggle = toggles[tile.id] == true,
-                            modifier = position
-                                .then(gesture)
-                                .then(if (tile.id == ADD_TILE) Modifier.semantics { contentDescription = "Add tile" } else Modifier),
+                            modifier = position.then(gesture),
                             editing = editing,
                             dragging = false,
                             showLabels = showLabels,
@@ -484,7 +516,6 @@ internal fun DeckGrid(
                             click = {
                                 when (tile.id) {
                                     BACK_TILE -> onBack()
-                                    ADD_TILE -> onAdd()
                                     // Edit-mode taps arrive through the drag gesture, so a hold never opens the dialog.
                                     else -> if (!editing) onClick(tile)
                                 }
@@ -506,6 +537,42 @@ internal fun DeckGrid(
                     }
                 }
 
+                val addEntry = layout.lastOrNull { it.tile.id == ADD_TILE }
+                if (addEntry != null) {
+                    val addPosition by animateOffsetAsState(
+                        Offset(addEntry.x * columnStep, addEntry.y * rowStep),
+                        reorderSpec,
+                        label = "Add tile position",
+                    )
+                    val transition = tween<Float>(140)
+                    AnimatedVisibility(
+                        visibleState = addTileVisibility,
+                        modifier = Modifier
+                            .graphicsLayer {
+                                translationX = addPosition.x
+                                translationY = addPosition.y
+                            }
+                            .size(cellWidth, cellHeight - 2.dp),
+                        enter = if (motion) scaleIn(transition, initialScale = 0.9f) + fadeIn(transition)
+                            else EnterTransition.None,
+                        exit = if (motion) scaleOut(transition, targetScale = 0.9f) + fadeOut(transition)
+                            else ExitTransition.None,
+                    ) {
+                        DeckTile(
+                            tile = addEntry.tile,
+                            connection = connection,
+                            localToggle = false,
+                            modifier = Modifier.fillMaxSize()
+                                .semantics { if (showAddTile) contentDescription = "Add tile" },
+                            editing = editing,
+                            showLabels = showLabels,
+                            cornerRadiusDp = tileCornerRadiusDp,
+                            click = { if (showAddTile) onAdd() },
+                            feedback = feedback,
+                        )
+                    }
+                }
+
                 val selectedEntry = if (editing && selectedTileId != null && activeDragTileId == null) {
                     layout.firstOrNull {
                         it.tile.id == selectedTileId && it.tile.id != ADD_TILE && it.tile.id != BACK_TILE
@@ -519,7 +586,7 @@ internal fun DeckGrid(
                         gap = gap,
                         columnStep = columnStep,
                         rowStep = rowStep,
-                        maxCols = columns.coerceAtMost(4),
+                        maxCols = columns,
                         cornerRadiusDp = tileCornerRadiusDp,
                         onResize = { cols, rowsCount -> latestResize(selectedEntry.tile.id, cols, rowsCount) },
                         feedback = { latestFeedback() },
@@ -529,8 +596,6 @@ internal fun DeckGrid(
         }
     }
 }
-
-private enum class ResizeEdge { Left, Right, Top, Bottom }
 
 @Composable
 private fun WidgetResizeFrame(
@@ -558,6 +623,9 @@ private fun WidgetResizeFrame(
     val latestMaxCols by rememberUpdatedState(maxCols)
 
     val handleReach = 14.dp
+    val frameInset = handleReach - 2.dp
+    val frameStroke = 2.5.dp
+    val frameRadius = (cornerRadiusDp.coerceIn(6, 36) + 2).dp
     Box(
         modifier = Modifier
             .zIndex(5f)
@@ -571,9 +639,9 @@ private fun WidgetResizeFrame(
     ) {
         Box(
             modifier = Modifier
-                .padding(handleReach - 2.dp)
+                .padding(frameInset)
                 .fillMaxSize()
-                .border(2.5.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape((cornerRadiusDp.coerceIn(6, 36) + 2).dp)),
+                .border(frameStroke, MaterialTheme.colorScheme.primary, RoundedCornerShape(frameRadius)),
         )
 
         Surface(
@@ -594,48 +662,12 @@ private fun WidgetResizeFrame(
         }
 
         ResizeHandle(
-            edge = ResizeEdge.Left,
-            description = "Resize left",
-            modifier = Modifier.align(Alignment.CenterStart),
+            modifier = Modifier.align(Alignment.BottomEnd),
             tileId = entry.tile.id,
             columnStep = columnStep,
             rowStep = rowStep,
-            latestEntry = { latestEntry },
-            maxCols = { latestMaxCols },
-            onResize = { c, r -> latestResize(c, r) },
-            feedback = { latestFeedback() },
-        )
-        ResizeHandle(
-            edge = ResizeEdge.Right,
-            description = "Resize right",
-            modifier = Modifier.align(Alignment.CenterEnd),
-            tileId = entry.tile.id,
-            columnStep = columnStep,
-            rowStep = rowStep,
-            latestEntry = { latestEntry },
-            maxCols = { latestMaxCols },
-            onResize = { c, r -> latestResize(c, r) },
-            feedback = { latestFeedback() },
-        )
-        ResizeHandle(
-            edge = ResizeEdge.Top,
-            description = "Resize top",
-            modifier = Modifier.align(Alignment.TopCenter),
-            tileId = entry.tile.id,
-            columnStep = columnStep,
-            rowStep = rowStep,
-            latestEntry = { latestEntry },
-            maxCols = { latestMaxCols },
-            onResize = { c, r -> latestResize(c, r) },
-            feedback = { latestFeedback() },
-        )
-        ResizeHandle(
-            edge = ResizeEdge.Bottom,
-            description = "Resize bottom",
-            modifier = Modifier.align(Alignment.BottomCenter),
-            tileId = entry.tile.id,
-            columnStep = columnStep,
-            rowStep = rowStep,
+            inset = frameInset + frameStroke / 2,
+            radius = frameRadius - frameStroke / 2,
             latestEntry = { latestEntry },
             maxCols = { latestMaxCols },
             onResize = { c, r -> latestResize(c, r) },
@@ -646,27 +678,44 @@ private fun WidgetResizeFrame(
 
 @Composable
 private fun ResizeHandle(
-    edge: ResizeEdge,
     modifier: Modifier,
     tileId: String,
     columnStep: Float,
     rowStep: Float,
+    inset: Dp,
+    radius: Dp,
     latestEntry: () -> GridItem,
     maxCols: () -> Int,
     onResize: (Int, Int) -> Unit,
     feedback: () -> Unit,
-    description: String,
 ) {
     var coords by remember { mutableStateOf<LayoutCoordinates?>(null) }
+    val accent = MaterialTheme.colorScheme.primary
+    val outline = MaterialTheme.colorScheme.surface
+    val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
     Box(
         modifier = modifier
-            .size(30.dp)
-            .semantics { contentDescription = description }
+            .size(44.dp)
+            .semantics { contentDescription = "Resize tile" }
             .onGloballyPositioned { coords = it }
-            .pointerInput(tileId, edge, columnStep, rowStep) {
+            .drawWithCache {
+                val edge = inset.toPx()
+                val diameter = radius.toPx() * 2
+                val corner = Offset(if (rtl) edge else size.width - edge - diameter, size.height - edge - diameter)
+                val arc = Size(diameter, diameter)
+                val start = if (rtl) 90f else 0f
+                val border = Stroke(7.dp.toPx(), cap = StrokeCap.Round)
+                val grip = Stroke(4.dp.toPx(), cap = StrokeCap.Round)
+                onDrawBehind {
+                    drawArc(outline, start, 90f, useCenter = false, topLeft = corner, size = arc, style = border)
+                    drawArc(accent, start, 90f, useCenter = false, topLeft = corner, size = arc, style = grip)
+                }
+            }
+            .pointerInput(tileId, columnStep, rowStep, rtl) {
                 var startRoot = Offset.Zero
                 var startCols = 1
                 var startRows = 1
+                var columnsAvailable = 1
                 var lastCols = 1
                 var lastRows = 1
                 detectDragGestures(
@@ -675,64 +724,27 @@ private fun ResizeHandle(
                         startRoot = coords?.localToRoot(offset) ?: offset
                         startCols = current.w
                         startRows = current.h
-                        lastCols = current.w
-                        lastRows = current.h
+                        columnsAvailable = (maxCols() - current.x).coerceIn(1, 4).coerceAtLeast(current.w)
+                        lastCols = startCols
+                        lastRows = startRows
                         feedback()
                     },
                 ) { change, _ ->
                     change.consume()
                     val currentRoot = coords?.localToRoot(change.position) ?: return@detectDragGestures
                     val delta = currentRoot - startRoot
-                    val current = latestEntry()
-                    when (edge) {
-                        ResizeEdge.Right -> {
-                            // A tile starting mid-row can only grow into the columns left on its right.
-                            val room = (maxCols() - current.x).coerceAtLeast(1)
-                            val next = (startCols + (delta.x / columnStep).roundToInt()).coerceIn(1, room)
-                            if (next != lastCols) {
-                                lastCols = next
-                                feedback()
-                                onResize(next, current.h)
-                            }
-                        }
-                        ResizeEdge.Left -> {
-                            val next = (startCols + (-delta.x / columnStep).roundToInt()).coerceIn(1, maxCols())
-                            if (next != lastCols) {
-                                lastCols = next
-                                feedback()
-                                onResize(next, current.h)
-                            }
-                        }
-                        ResizeEdge.Bottom -> {
-                            val next = (startRows + (delta.y / rowStep).roundToInt()).coerceIn(1, 3)
-                            if (next != lastRows) {
-                                lastRows = next
-                                feedback()
-                                onResize(current.w, next)
-                            }
-                        }
-                        ResizeEdge.Top -> {
-                            val next = (startRows + (-delta.y / rowStep).roundToInt()).coerceIn(1, 3)
-                            if (next != lastRows) {
-                                lastRows = next
-                                feedback()
-                                onResize(current.w, next)
-                            }
-                        }
+                    val dx = if (rtl) -delta.x else delta.x
+                    val nextCols = (startCols + (dx / columnStep).roundToInt()).coerceIn(1, columnsAvailable)
+                    val nextRows = (startRows + (delta.y / rowStep).roundToInt()).coerceIn(1, 3)
+                    if (nextCols != lastCols || nextRows != lastRows) {
+                        lastCols = nextCols
+                        lastRows = nextRows
+                        feedback()
+                        onResize(nextCols, nextRows)
                     }
                 }
             },
-        contentAlignment = Alignment.Center,
-    ) {
-        Box(
-            modifier = Modifier
-                .size(16.dp)
-                .shadow(4.dp, CircleShape)
-                .clip(CircleShape)
-                .background(MaterialTheme.colorScheme.primary)
-                .border(2.5.dp, MaterialTheme.colorScheme.surface, CircleShape),
-        )
-    }
+    )
 }
 
 private fun span(unit: Dp, gap: Dp, count: Int) = unit * count + gap * (count - 1)

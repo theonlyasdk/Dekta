@@ -12,6 +12,7 @@
     "windows": [
       {
         "label": "main",
+        "create": false,
         "title": "Dekta",
         "width": 440,
         "height": 712,

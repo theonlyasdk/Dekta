@@ -13,9 +13,10 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.VolumeOff
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
+import androidx.compose.material.icons.outlined.*
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -60,7 +61,7 @@ class TileDetailActivity : DektaActivity() {
                 ThemeMode.Light -> false
             }
             SideEffect {
-                applyDisplayPreferences(darkTheme, preferences.immersive, preferences.allowPortrait)
+                applyDisplayPreferences(darkTheme, preferences.immersive, local?.preferences?.allowPortrait)
             }
 
             DektaTheme(
@@ -138,6 +139,7 @@ private fun TileDetailScreen(
 ) {
     val connection = model.connection
     val palette = tile.tint.palette()
+    val tokens = LocalDektaColors.current
     val snackbarHostState = remember { SnackbarHostState() }
     val notice by model.notice.collectAsStateWithLifecycle()
     val actionError by connection.actionError.collectAsStateWithLifecycle()
@@ -151,14 +153,14 @@ private fun TileDetailScreen(
     }
 
     Scaffold(
-        containerColor = MaterialTheme.colorScheme.surface,
+        containerColor = tokens.background,
         snackbarHost = {
             SnackbarHost(snackbarHostState) { data ->
                 Snackbar(
                     snackbarData = data,
-                    shape = CircleShape,
-                    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                    contentColor = MaterialTheme.colorScheme.onSurface,
+                    shape = RoundedCornerShape(DektaRadii.control),
+                    containerColor = tokens.surface,
+                    contentColor = tokens.onSurface,
                 )
             }
         },
@@ -168,8 +170,8 @@ private fun TileDetailScreen(
                 .fillMaxSize()
                 .padding(innerPadding)
                 .windowInsetsPadding(WindowInsets.displayCutout)
-                .padding(horizontal = 16.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
+                .padding(horizontal = pageHorizontalPadding(), vertical = Spacing.md),
+            verticalArrangement = Arrangement.spacedBy(Spacing.lg),
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -177,98 +179,45 @@ private fun TileDetailScreen(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Row(
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(Spacing.md),
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier.weight(1f),
                 ) {
-                    val (backInteraction, backScale) = rememberLiquidPress()
-                    Surface(
+                    IconAction(
+                        icon = Icons.AutoMirrored.Outlined.ArrowBack,
+                        contentDescription = "Back",
                         onClick = close,
-                        interactionSource = backInteraction,
-                        shape = CircleShape,
-                        color = MaterialTheme.colorScheme.surfaceContainer,
-                        contentColor = MaterialTheme.colorScheme.onSurface,
-                        modifier = Modifier
-                            .size(44.dp)
-                            .graphicsLayer {
-                                scaleX = backScale.value
-                                scaleY = backScale.value
-                            },
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Back", Modifier.size(20.dp))
-                        }
-                    }
-                    Surface(
-                        shape = RoundedCornerShape(14.dp),
-                        color = palette.container,
-                        contentColor = palette.onContainer,
-                        modifier = Modifier.size(40.dp),
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            DeckIcon(tile.icon, palette.onContainer, size = 20.dp)
-                        }
-                    }
+                    )
                     Column(Modifier.weight(1f)) {
                         Text(
                             text = tile.label.ifBlank { tile.kind.label },
-                            style = MaterialTheme.typography.headlineSmall,
-                            fontWeight = FontWeight.SemiBold,
-                            color = MaterialTheme.colorScheme.onSurface,
+                            style = DektaText.pageTitle,
+                            color = tokens.onSurface,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
                         Text(
                             text = "$profileName · $pageName · ${tile.kind.label}",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            style = DektaText.supporting,
+                            color = tokens.onSurfaceVariant,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
                 }
-
-                val online = link.status == LinkStatus.Online
-                val statusColor = if (online) Tint.Lime.palette() else Tint.Red.palette()
-                Surface(
-                    shape = CircleShape,
-                    color = if (online) statusColor.container else MaterialTheme.colorScheme.surfaceContainerHigh,
-                    contentColor = if (online) statusColor.onContainer else MaterialTheme.colorScheme.onSurfaceVariant,
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Box(
-                            Modifier
-                                .size(8.dp)
-                                .clip(CircleShape)
-                                .background(statusColor.accent),
-                        )
-                        Text(
-                            text = when (link.status) {
-                                LinkStatus.Online -> "Online"
-                                LinkStatus.Connecting -> "Linking"
-                                LinkStatus.Waiting -> "Approve on PC"
-                                LinkStatus.Offline -> "Offline"
-                            },
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                    }
-                }
+                StatusIndicator(link)
             }
 
             Column(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()
-                    .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(14.dp),
+                    .verticalScroll(rememberScrollState())
+                    .padding(bottom = Spacing.xl),
+                verticalArrangement = Arrangement.spacedBy(Spacing.md),
             ) {
                 when (tile.kind) {
-                    TileKind.Meter -> MeterDetail(tile, palette, connection)
+                    TileKind.Meter -> MeterDetail(tile, connection)
                     TileKind.NowPlaying -> NowPlayingDetail(tile, palette, connection, link)
                     TileKind.Clock -> ClockDetail(palette)
                     TileKind.Fader, TileKind.Knob -> FaderDetail(tile, palette, connection, link)
@@ -282,203 +231,152 @@ private fun TileDetailScreen(
 }
 
 @Composable
-private fun DetailCard(
+internal fun DetailCard(
     modifier: Modifier = Modifier,
     content: @Composable ColumnScope.() -> Unit,
 ) {
+    val tokens = LocalDektaColors.current
     Surface(
-        shape = RoundedCornerShape(24.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        shape = RoundedCornerShape(DektaRadii.card),
+        color = tokens.surface,
+        tonalElevation = 0.dp,
+        shadowElevation = 0.dp,
         modifier = modifier.fillMaxWidth(),
     ) {
         Column(
-            modifier = Modifier.padding(20.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+            modifier = Modifier.padding(Spacing.cardPadding),
+            verticalArrangement = Arrangement.spacedBy(Spacing.md),
             content = content,
         )
     }
 }
 
 @Composable
-private fun StatChip(label: String, value: String, modifier: Modifier = Modifier) {
-    Surface(
-        shape = RoundedCornerShape(18.dp),
-        color = MaterialTheme.colorScheme.surfaceContainer,
-        modifier = modifier,
-    ) {
-        Column(
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-            Text(
-                text = label,
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            Text(
-                text = value,
-                style = MaterialTheme.typography.titleMedium.copy(fontFeatureSettings = "tnum"),
-                fontWeight = FontWeight.SemiBold,
-                color = MaterialTheme.colorScheme.onSurface,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-    }
-}
-
-@Composable
-private fun MeterDetail(tile: Tile, palette: TilePalette, connection: Connection) {
+private fun MeterDetail(tile: Tile, connection: Connection) {
+    val tokens = LocalDektaColors.current
     val stats by connection.stats.collectAsStateWithLifecycle()
-    val history = connection.history(tile.widget)
+    val histories by connection.histories.collectAsStateWithLifecycle()
+    val history = histories[tile.widget].orEmpty()
 
     when (tile.widget) {
         Widget.Network -> {
-            DetailCard {
-                Text(
-                    text = "Live throughput",
-                    style = MaterialTheme.typography.labelLarge,
-                    color = palette.accent,
-                    fontWeight = FontWeight.SemiBold,
-                )
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    StatChip("Download", rate(stats.rxBps), Modifier.weight(1f))
-                    StatChip("Upload", rate(stats.txBps), Modifier.weight(1f))
-                    StatChip("Session RX", bytesText(stats.sessionRxBytes), Modifier.weight(1f))
-                    StatChip("Session TX", bytesText(stats.sessionTxBytes), Modifier.weight(1f))
-                }
-                StatChip("Session total", bytesText(stats.sessionRxBytes + stats.sessionTxBytes), Modifier.fillMaxWidth())
+            SectionLabel("Live throughput", topPadding = 0.dp)
+            SettingsGroup {
+                keyValue("Download", formatRate(stats.rxBps))
+                keyValue("Upload", formatRate(stats.txBps))
+                keyValue("Session download", formatBytes(stats.sessionRxBytes))
+                keyValue("Session upload", formatBytes(stats.sessionTxBytes))
+                keyValue("Session total", formatBytes(stats.sessionRxBytes + stats.sessionTxBytes))
             }
-            DetailCard {
-                Text(
-                    text = "Activity history",
-                    style = MaterialTheme.typography.labelLarge,
-                    color = palette.accent,
-                    fontWeight = FontWeight.SemiBold,
-                )
-                if (history.size >= 2) {
-                    Sparkline(
-                        values = history,
-                        color = palette.accent,
+            SectionLabel("Activity history")
+            if (history.size >= 2) {
+                Surface(
+                    shape = RoundedCornerShape(DektaRadii.card),
+                    color = tokens.surface,
+                    tonalElevation = 0.dp,
+                    shadowElevation = 0.dp,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    LineAreaChart(
+                        series = history,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(140.dp),
-                    )
-                } else {
-                    Text(
-                        text = "Waiting for live network samples from your PC…",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            .height(176.dp)
+                            .padding(Spacing.cardPadding),
                     )
                 }
+            } else {
+                Text(
+                    text = "Waiting for live network samples from your PC…",
+                    style = DektaText.supporting,
+                    color = tokens.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = Spacing.lg),
+                )
             }
         }
+
         Widget.Uptime -> {
-            DetailCard {
-                Text(
-                    text = "PC uptime",
-                    style = MaterialTheme.typography.labelLarge,
-                    color = palette.accent,
-                    fontWeight = FontWeight.SemiBold,
-                )
-                Text(
-                    text = detailedDuration(stats.uptimeSecs),
-                    style = MaterialTheme.typography.displayMedium.copy(fontFeatureSettings = "tnum"),
-                    fontWeight = FontWeight.SemiBold,
-                    color = MaterialTheme.colorScheme.onSurface,
-                )
-                Text(
-                    text = if (stats.uptimeSecs > 0) {
-                        "Booted around ${bootTimeText(stats.uptimeSecs, includeDate = true)}"
-                    } else {
-                        "Elapsed time since your connected PC booted"
-                    },
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                if (stats.cpu != null || stats.ram != null || stats.diskTotalBytes > 0) {
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        StatChip("CPU", percentText(stats.cpu), Modifier.weight(1f))
-                        StatChip("RAM", percentText(stats.ram), Modifier.weight(1f))
-                        if (stats.diskTotalBytes > 0) {
-                            val diskUsed = (stats.diskTotalBytes - stats.diskFreeBytes).coerceAtLeast(0L)
-                            StatChip("Storage", storagePairText(diskUsed, stats.diskTotalBytes), Modifier.weight(1f))
-                        }
+            SectionLabel("PC uptime", topPadding = 0.dp)
+            Text(
+                text = detailedDuration(stats.uptimeSecs),
+                style = DektaText.metricLarge,
+                color = tokens.onSurface,
+            )
+            Text(
+                text = if (stats.uptimeSecs > 0) {
+                    "Booted around ${bootTimeText(stats.uptimeSecs, includeDate = true)}"
+                } else {
+                    "Elapsed time since your connected PC booted"
+                },
+                style = DektaText.supporting,
+                color = tokens.onSurfaceVariant,
+            )
+            if (stats.cpu != null || stats.ram != null || stats.diskTotalBytes > 0) {
+                SectionLabel("System")
+                SettingsGroup {
+                    stats.cpu?.let { keyValue("CPU", percentText(it)) }
+                    stats.ram?.let { keyValue("RAM", percentText(it)) }
+                    if (stats.diskTotalBytes > 0) {
+                        val diskUsed = (stats.diskTotalBytes - stats.diskFreeBytes).coerceAtLeast(0L)
+                        keyValue("Storage", storagePairText(diskUsed, stats.diskTotalBytes))
                     }
                 }
             }
         }
+
         Widget.Disk -> {
             val disk = resolveDisk(tile, stats)
-            val peak = history.maxOrNull()
-            val avg = if (history.isNotEmpty()) history.average().toFloat() else null
-            DetailCard {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.Bottom,
-                ) {
-                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text(
-                            text = "Disk usage · ${disk.fullLabel}",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = palette.accent,
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                        Text(
-                            text = percentText(disk.usedFraction),
-                            style = MaterialTheme.typography.displayMedium.copy(fontFeatureSettings = "tnum"),
-                            fontWeight = FontWeight.SemiBold,
-                            color = MaterialTheme.colorScheme.onSurface,
-                        )
-                        disk.subtitle?.let { sub ->
-                            Text(
-                                text = sub,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                    }
-                    if (disk.totalBytes > 0) {
-                        StatChip("Used / Total", storagePairText(disk.usedBytes, disk.totalBytes))
-                    }
-                }
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    StatChip("Used", if (disk.totalBytes > 0) storageText(disk.usedBytes) else "—", Modifier.weight(1f))
-                    StatChip("Free", if (disk.totalBytes > 0) storageText(disk.freeBytes) else "—", Modifier.weight(1f))
-                    StatChip("Total", if (disk.totalBytes > 0) storageText(disk.totalBytes) else "—", Modifier.weight(1f))
-                    if (peak != null) {
-                        StatChip("Peak", percentText(peak), Modifier.weight(1f))
-                    } else if (avg != null) {
-                        StatChip("Average", percentText(avg), Modifier.weight(1f))
-                    }
+            SectionLabel("Disk usage · ${disk.fullLabel}", topPadding = 0.dp)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(Spacing.sm),
+            ) {
+                Text(
+                    text = percentText(disk.usedFraction),
+                    style = DektaText.metricLarge,
+                    color = tokens.onSurface,
+                    modifier = Modifier.alignByBaseline(),
+                )
+                if (disk.totalBytes > 0) {
+                    Text(
+                        text = storagePairText(disk.usedBytes, disk.totalBytes),
+                        style = DektaText.metricUnit,
+                        color = tokens.onSurfaceVariant,
+                        modifier = Modifier.alignByBaseline(),
+                    )
                 }
             }
+            disk.subtitle?.let { sub ->
+                Text(text = sub, style = DektaText.supporting, color = tokens.onSurfaceVariant)
+            }
+            ThinProgressBar(disk.usedFraction ?: 0f)
+            SettingsGroup {
+                keyValue("Used", if (disk.totalBytes > 0) formatBytes(disk.usedBytes) else "—")
+                keyValue("Free", if (disk.totalBytes > 0) formatBytes(disk.freeBytes) else "—")
+                keyValue("Total", if (disk.totalBytes > 0) formatBytes(disk.totalBytes) else "—")
+            }
             if (stats.disks.isNotEmpty()) {
-                DetailCard {
-                    Text(
-                        text = "Drives on this PC",
-                        style = MaterialTheme.typography.labelLarge,
-                        color = palette.accent,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        stats.disks.forEach { drive ->
-                            val used = (drive.totalBytes - drive.freeBytes).coerceAtLeast(0L)
-                            val fraction = if (drive.totalBytes > 0) {
-                                (used.toDouble() / drive.totalBytes).toFloat().coerceIn(0f, 1f)
-                            } else 0f
-                            val meta = listOf(drive.name, drive.kind, drive.fileSystem)
-                                .filter { it.isNotBlank() }
-                                .joinToString(" · ")
+                SectionLabel("Drives on this PC")
+                SettingsGroup {
+                    stats.disks.forEach { drive ->
+                        val used = (drive.totalBytes - drive.freeBytes).coerceAtLeast(0L)
+                        val fraction = if (drive.totalBytes > 0) {
+                            (used.toDouble() / drive.totalBytes).toFloat().coerceIn(0f, 1f)
+                        } else 0f
+                        val meta = listOf(drive.name, drive.kind, drive.fileSystem)
+                            .filter { it.isNotBlank() }
+                            .joinToString(" · ")
+                        item { shape ->
                             Surface(
-                                shape = RoundedCornerShape(18.dp),
-                                color = MaterialTheme.colorScheme.surfaceContainer,
+                                shape = shape,
+                                color = tokens.surface,
+                                tonalElevation = 0.dp,
+                                shadowElevation = 0.dp,
                                 modifier = Modifier.fillMaxWidth(),
                             ) {
                                 Column(
-                                    modifier = Modifier.padding(14.dp),
-                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                                    modifier = Modifier.padding(Spacing.cardPadding),
+                                    verticalArrangement = Arrangement.spacedBy(Spacing.sm),
                                 ) {
                                     Row(
                                         modifier = Modifier.fillMaxWidth(),
@@ -488,38 +386,28 @@ private fun MeterDetail(tile: Tile, palette: TilePalette, connection: Connection
                                         Column(Modifier.weight(1f)) {
                                             Text(
                                                 text = if (drive.name.isNotBlank()) "${drive.mount} (${drive.name})" else drive.mount,
-                                                style = MaterialTheme.typography.titleSmall,
-                                                fontWeight = FontWeight.SemiBold,
-                                                color = MaterialTheme.colorScheme.onSurface,
+                                                style = DektaText.rowTitle,
+                                                color = tokens.onSurface,
                                             )
                                             if (meta.isNotBlank()) {
                                                 Text(
                                                     text = meta,
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    style = DektaText.caption,
+                                                    color = tokens.onSurfaceVariant,
                                                 )
                                             }
                                         }
                                         Text(
-                                            text = "${percentText(fraction)} used · ${storagePairText(used, drive.totalBytes)}",
-                                            style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
-                                            fontWeight = FontWeight.SemiBold,
-                                            color = palette.accent,
+                                            text = "${percentText(fraction)} · ${storagePairText(used, drive.totalBytes)}",
+                                            style = DektaText.supporting.copy(fontFeatureSettings = "tnum"),
+                                            color = tokens.onSurfaceVariant,
                                         )
                                     }
-                                    LinearProgressIndicator(
-                                        progress = { fraction },
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .height(7.dp)
-                                            .clip(CircleShape),
-                                        color = palette.accent,
-                                        trackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
-                                    )
+                                    ThinProgressBar(fraction)
                                     Text(
-                                        text = "${storageText(drive.freeBytes)} free of ${storageText(drive.totalBytes)}",
-                                        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        text = "${formatBytes(drive.freeBytes)} free of ${formatBytes(drive.totalBytes)}",
+                                        style = DektaText.caption.copy(fontFeatureSettings = "tnum"),
+                                        color = tokens.onSurfaceVariant,
                                     )
                                 }
                             }
@@ -527,106 +415,36 @@ private fun MeterDetail(tile: Tile, palette: TilePalette, connection: Connection
                     }
                 }
             }
-            DetailCard {
-                Text(
-                    text = "Live history",
-                    style = MaterialTheme.typography.labelLarge,
-                    color = palette.accent,
-                    fontWeight = FontWeight.SemiBold,
-                )
-                if (history.size >= 2) {
-                    Sparkline(
-                        values = history,
-                        color = palette.accent,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(140.dp),
-                    )
-                } else {
-                    Text(
-                        text = "Collecting samples from your PC…",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-            }
-        }
-        else -> {
-            val value = meterValue(tile.widget, stats)
-            val detail = detailFor(tile.widget, stats, history)
-            DetailCard {
-                Row(
+            SectionLabel("Live history")
+            if (history.size >= 2) {
+                Surface(
+                    shape = RoundedCornerShape(DektaRadii.card),
+                    color = tokens.surface,
+                    tonalElevation = 0.dp,
+                    shadowElevation = 0.dp,
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.Bottom,
                 ) {
-                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text(
-                            text = "${tile.widget.label} usage",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = palette.accent,
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                        Text(
-                            text = percentText(value),
-                            style = MaterialTheme.typography.displayMedium.copy(fontFeatureSettings = "tnum"),
-                            fontWeight = FontWeight.SemiBold,
-                            color = MaterialTheme.colorScheme.onSurface,
-                        )
-                        if (tile.widget == Widget.CPU && stats.cpuBrand.isNotBlank()) {
-                            Text(
-                                text = stats.cpuBrand,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                    }
-                    if (detail != null) {
-                        StatChip("Current", detail)
-                    }
-                }
-                val peak = history.maxOrNull()
-                val avg = if (history.isNotEmpty()) history.average().toFloat() else null
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    StatChip("Peak", percentText(peak), Modifier.weight(1f))
-                    StatChip("Average", percentText(avg), Modifier.weight(1f))
-                    if (tile.widget == Widget.RAM && stats.ramTotalBytes > 0) {
-                        StatChip("Free", bytesText((stats.ramTotalBytes - stats.ramUsedBytes).coerceAtLeast(0)), Modifier.weight(1f))
-                        if (stats.swapTotalBytes > 0) {
-                            StatChip("Swap", storagePairText(stats.swapUsedBytes, stats.swapTotalBytes), Modifier.weight(1f))
-                        }
-                    } else if (tile.widget == Widget.CPU) {
-                        if (stats.cpuMhz > 0) StatChip("Clock", "${stats.cpuMhz} MHz", Modifier.weight(1f))
-                        if (stats.cpuCores > 0) StatChip("Threads", stats.cpuCores.toString(), Modifier.weight(1f))
-                    } else if (tile.widget == Widget.GPU && stats.gpuEngine.isNotBlank()) {
-                        StatChip("Active engine", stats.gpuEngine, Modifier.weight(1f))
-                    }
-                }
-            }
-            DetailCard {
-                Text(
-                    text = "Live history",
-                    style = MaterialTheme.typography.labelLarge,
-                    color = palette.accent,
-                    fontWeight = FontWeight.SemiBold,
-                )
-                if (history.size >= 2) {
-                    Sparkline(
-                        values = history,
-                        color = palette.accent,
+                    LineAreaChart(
+                        series = history,
+                        latestValueFraction = disk.usedFraction,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(140.dp),
-                    )
-                } else {
-                    Text(
-                        text = "Collecting samples from your PC…",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            .height(176.dp)
+                            .padding(Spacing.cardPadding),
                     )
                 }
+            } else {
+                Text(
+                    text = "Collecting samples from your PC…",
+                    style = DektaText.supporting,
+                    color = tokens.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = Spacing.lg),
+                )
             }
         }
+
+        Widget.CPU, Widget.RAM, Widget.GPU -> SystemPerformanceDetail(tile, stats, history)
+
     }
 }
 
@@ -682,7 +500,7 @@ private fun NowPlayingDetail(
                     )
                 }
                 Row(
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     FilledTonalIconButton(
@@ -690,6 +508,12 @@ private fun NowPlayingDetail(
                         onClick = { connection.press(tile.id, Action.Media(MediaOperation.Previous)) },
                     ) {
                         Icon(Icons.Rounded.SkipPrevious, "Previous")
+                    }
+                    FilledTonalIconButton(
+                        enabled = online,
+                        onClick = { connection.press(tile.id, Action.Media(MediaOperation.SeekBackward)) },
+                    ) {
+                        Icon(Icons.Rounded.FastRewind, "Rewind")
                     }
                     Button(
                         enabled = online,
@@ -703,6 +527,12 @@ private fun NowPlayingDetail(
                         )
                         Spacer(Modifier.width(8.dp))
                         Text(if (media.playing) "Pause" else "Play")
+                    }
+                    FilledTonalIconButton(
+                        enabled = online,
+                        onClick = { connection.press(tile.id, Action.Media(MediaOperation.SeekForward)) },
+                    ) {
+                        Icon(Icons.Rounded.FastForward, "Fast forward")
                     }
                     FilledTonalIconButton(
                         enabled = online,
@@ -724,6 +554,7 @@ private fun NowPlayingDetail(
 
 @Composable
 private fun ClockDetail(palette: TilePalette) {
+    val tokens = LocalDektaColors.current
     val now by produceState(LocalDateTime.now()) {
         while (true) {
             val current = LocalDateTime.now()
@@ -736,24 +567,94 @@ private fun ClockDetail(palette: TilePalette) {
     val dateFormat = remember { DateTimeFormatter.ofPattern("EEEE, d MMMM yyyy") }
     val zoneName = remember { ZoneId.systemDefault().getDisplayName(TextStyle.FULL, Locale.getDefault()) }
 
+    var timerTargetSecs by remember { mutableIntStateOf(25 * 60) }
+    var remainingSecs by remember { mutableIntStateOf(25 * 60) }
+    var timerRunning by remember { mutableStateOf(false) }
+    LaunchedEffect(timerRunning) {
+        while (timerRunning && remainingSecs > 0) {
+            delay(1_000L)
+            remainingSecs--
+            if (remainingSecs == 0) timerRunning = false
+        }
+    }
+
     DetailCard {
         Text(
             text = now.format(dateFormat),
-            style = MaterialTheme.typography.titleMedium,
-            color = palette.accent,
-            fontWeight = FontWeight.SemiBold,
+            style = DektaText.supporting,
+            color = tokens.onSurfaceVariant,
         )
         Text(
             text = now.format(timeFormat),
-            style = MaterialTheme.typography.displayLarge.copy(fontFeatureSettings = "tnum"),
-            fontWeight = FontWeight.SemiBold,
-            color = MaterialTheme.colorScheme.onSurface,
+            style = DektaText.metricLarge,
+            color = tokens.onSurface,
         )
         Text(
             text = zoneName,
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            style = DektaText.supporting,
+            color = tokens.onSurfaceVariant,
         )
+    }
+
+    SectionLabel("Focus timer")
+    DetailCard {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = "%02d:%02d".format(remainingSecs / 60, remainingSecs % 60),
+                style = DektaText.metricLarge,
+                color = if (remainingSecs == 0) tokens.accent else tokens.onSurface,
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(Spacing.sm)) {
+                FilledTonalButton(
+                    onClick = {
+                        timerRunning = false
+                        remainingSecs = timerTargetSecs
+                    },
+                    shape = RoundedCornerShape(DektaRadii.control),
+                ) {
+                    Text("Reset")
+                }
+                Button(
+                    onClick = {
+                        if (remainingSecs == 0) remainingSecs = timerTargetSecs
+                        timerRunning = !timerRunning
+                    },
+                    shape = RoundedCornerShape(DektaRadii.control),
+                ) {
+                    Text(if (timerRunning) "Pause" else "Start")
+                }
+            }
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(Spacing.sm),
+        ) {
+            listOf(25 to "25m Focus", 5 to "5m Break", 1 to "1m Quick").forEach { (mins, label) ->
+                val secs = mins * 60
+                val selected = timerTargetSecs == secs
+                FilterChip(
+                    selected = selected,
+                    onClick = {
+                        timerRunning = false
+                        timerTargetSecs = secs
+                        remainingSecs = secs
+                    },
+                    label = { Text(label, style = DektaText.caption) },
+                    shape = RoundedCornerShape(DektaRadii.control),
+                    colors = FilterChipDefaults.filterChipColors(
+                        selectedContainerColor = tokens.accentContainer,
+                        selectedLabelColor = tokens.accent,
+                        containerColor = tokens.background,
+                        labelColor = tokens.onSurfaceVariant,
+                    ),
+                    border = null,
+                )
+            }
+        }
     }
 }
 
@@ -997,17 +898,10 @@ private fun FolderDetail(
 ) {
     val context = LocalContext.current
     val totalTiles = tile.children.sumOf { it.tiles.size }
-    DetailCard {
-        Text(
-            text = "Folder contents",
-            style = MaterialTheme.typography.labelLarge,
-            color = palette.accent,
-            fontWeight = FontWeight.SemiBold,
-        )
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            StatChip("Pages", tile.children.size.toString(), Modifier.weight(1f))
-            StatChip("Tiles", totalTiles.toString(), Modifier.weight(1f))
-        }
+    SectionLabel("Folder contents", topPadding = 0.dp)
+    SettingsGroup {
+        keyValue("Pages", tile.children.size.toString())
+        keyValue("Tiles", totalTiles.toString())
     }
     tile.children.forEach { childPage ->
         DetailCard {
@@ -1108,16 +1002,23 @@ private fun PageLinkDetail(tile: Tile, palette: TilePalette) {
 }
 
 private fun describeAction(action: Action?): String = when (action) {
-    is Action.Hotkey -> "Hotkey (${action.keys.size} keys)"
+    is Action.Hotkey -> if (action.hold) "Hold hotkey (${action.keys.size} keys)" else "Hotkey (${action.keys.size} keys)"
     is Action.Text -> "Text snippet: ${action.text.take(80)}"
     is Action.Launch -> "Launch: ${action.target}"
     is Action.Media -> "Media: ${action.operation.name}"
     is Action.Volume -> "Volume: ${action.operation.name}"
+    is Action.MicVolume -> "Mic volume: ${action.operation.name}"
     is Action.AppVolume -> "App volume (${action.app}): ${action.operation.name}"
-    Action.MicMute -> "Toggle microphone mute"
+    is Action.MicMute -> if (action.pushToTalk) "Push-to-talk microphone" else "Toggle microphone mute"
     is Action.Output -> "Switch output device"
+    is Action.Input -> "Switch input device"
     is Action.Command -> "Run command: ${action.program}"
     is Action.Window -> "Window: ${action.operation.name}"
+    is Action.Focus -> "Focus app: ${action.app}"
+    is Action.Desktop -> "Virtual desktop: ${action.operation.name}"
+    is Action.Clipboard -> "Copy to clipboard: ${action.text.take(80)}"
+    is Action.Brightness -> "Brightness: ${action.operation.name}"
+    is Action.Webhook -> "${action.method.name} webhook: ${action.url}"
     is Action.Power -> "Power: ${action.operation.name}"
     is Action.Sequence -> "Sequence (${action.steps.size} steps)"
     is Action.Delay -> "Delay ${action.ms} ms"

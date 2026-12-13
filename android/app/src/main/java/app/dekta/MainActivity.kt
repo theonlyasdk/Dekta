@@ -60,7 +60,7 @@ abstract class DektaActivity : ComponentActivity() {
     private var visible = false
     private var lightBars = false
     private var immersiveEnabled = true
-    private var portraitAllowed = false
+    private var portraitAllowed: Boolean? = null
     private val dim = Runnable {
         if (visible && dimEnabled) {
             dimmed = true
@@ -109,7 +109,7 @@ abstract class DektaActivity : ComponentActivity() {
     protected fun applyDisplayPreferences(
         darkTheme: Boolean,
         immersive: Boolean,
-        allowPortrait: Boolean,
+        allowPortrait: Boolean?,
     ) {
         val light = !darkTheme
         if (lightBars != light || immersiveEnabled != immersive) {
@@ -117,7 +117,7 @@ abstract class DektaActivity : ComponentActivity() {
             immersiveEnabled = immersive
             applySystemBars()
         }
-        if (portraitAllowed != allowPortrait) {
+        if (allowPortrait != null && portraitAllowed != allowPortrait) {
             portraitAllowed = allowPortrait
             requestedOrientation = if (allowPortrait) {
                 ActivityInfo.SCREEN_ORIENTATION_FULL_USER
@@ -183,7 +183,7 @@ class MainActivity : DektaActivity() {
                 ThemeMode.Light -> false
             }
             SideEffect {
-                applyDisplayPreferences(darkTheme, preferences.immersive, preferences.allowPortrait)
+                applyDisplayPreferences(darkTheme, preferences.immersive, deck?.preferences?.allowPortrait)
             }
             DektaTheme(
                 themeMode = preferences.theme,

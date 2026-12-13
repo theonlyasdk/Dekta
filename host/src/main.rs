@@ -2,6 +2,8 @@
 
 mod desktop;
 mod net;
+mod performance;
+mod temperature;
 mod usb;
 mod wire;
 
@@ -13,11 +15,11 @@ use serde::Serialize;
 use std::{
     fs,
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, Mutex},
     time::Duration,
 };
 use tauri::{
-    AppHandle, Manager, State, WindowEvent,
+    AppHandle, Manager, RunEvent, State, WebviewWindowBuilder, WindowEvent,
     menu::{CheckMenuItem, Menu, MenuBuilder},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
 };
@@ -63,10 +65,68 @@ fn refresh_tray(app: &AppHandle, view: &View) {
     }
 }
 
+#[derive(Default)]
+enum DesktopWindow {
+    #[default]
+    Closed,
+    Opening,
+    Open,
+    Closing {
+        reopen: bool,
+    },
+}
+
+#[derive(Default)]
+struct DesktopState {
+    window: DesktopWindow,
+    keep_alive: bool,
+}
+
 fn show(app: &AppHandle) {
-    if let Some(window) = app.get_webview_window("main") {
-        let _ = window.show();
-        let _ = window.set_focus();
+    let handle = app.clone();
+    let _ = app.run_on_main_thread(move || show_on_main(&handle));
+}
+
+fn show_on_main(app: &AppHandle) {
+    let state = app.state::<Mutex<DesktopState>>();
+    let mut state = state.lock().unwrap();
+    match &mut state.window {
+        DesktopWindow::Opening => {}
+        DesktopWindow::Closing { reopen } => *reopen = true,
+        DesktopWindow::Open => {
+            drop(state);
+            if let Some(window) = app.get_webview_window("main") {
+                let _ = window.show();
+                let _ = window.unminimize();
+                let _ = window.set_focus();
+            }
+        }
+        DesktopWindow::Closed => {
+            state.window = DesktopWindow::Opening;
+            drop(state);
+            let app = app.clone();
+            // WebView2 creation must not block the Windows event handler.
+            tauri::async_runtime::spawn_blocking(move || {
+                let config = &app.config().app.windows[0];
+                let result = WebviewWindowBuilder::from_config(&app, config)
+                    .and_then(WebviewWindowBuilder::build);
+                let handle = app.clone();
+                let _ = app.run_on_main_thread(move || {
+                    let state = handle.state::<Mutex<DesktopState>>();
+                    match result {
+                        Ok(_) => {
+                            state.lock().unwrap().window = DesktopWindow::Open;
+                            show_on_main(&handle);
+                            handle.state::<Arc<Host>>().emit_view();
+                        }
+                        Err(error) => {
+                            state.lock().unwrap().window = DesktopWindow::Closed;
+                            eprintln!("Could not open Dekta: {error}");
+                        }
+                    }
+                });
+            });
+        }
     }
 }
 
@@ -197,6 +257,7 @@ fn regenerate_identity(host: State<'_, Arc<Host>>) -> Result<(), String> {
 
 fn main() -> tauri::Result<()> {
     tauri::Builder::default()
+        .manage(Mutex::new(DesktopState::default()))
         .plugin(tauri_plugin_single_instance::init(|app, _, _| show(app)))
         .setup(|app| {
             let host = Host::open(data_directory(app)?)?;
@@ -254,15 +315,24 @@ fn main() -> tauri::Result<()> {
             Ok(())
         })
         .on_window_event(|window, event| {
-            if let WindowEvent::CloseRequested { api, .. } = event {
+            if window.label() == "main" && matches!(event, WindowEvent::CloseRequested { .. }) {
                 let host = window.state::<Arc<Host>>();
-                if host.close_to_tray() {
-                    api.prevent_close();
-                    let _ = window.hide();
-                    if host.take_first_tray_notice() {
-                        let hwnd = window.hwnd().map(|h| h.0 as isize).unwrap_or(0);
-                        desktop::notify_tray_minimized(hwnd);
+                let keep_alive = host.close_to_tray();
+                {
+                    let state = window.state::<Mutex<DesktopState>>();
+                    let mut state = state.lock().unwrap();
+                    state.keep_alive = keep_alive;
+                    if !matches!(state.window, DesktopWindow::Closing { .. }) {
+                        state.window = DesktopWindow::Closing { reopen: false };
                     }
+                }
+                if keep_alive
+                    && host.take_first_tray_notice()
+                    && let Some(tray) = window.app_handle().tray_by_id("dekta")
+                {
+                    let _ = tray.with_inner_tray_icon(|icon| {
+                        desktop::notify_tray_minimized(icon.window_handle() as isize);
+                    });
                 }
             }
         })
@@ -277,13 +347,38 @@ fn main() -> tauri::Result<()> {
             regenerate_identity
         ])
         .build(tauri::generate_context!())?
-        .run(|_, event| {
-            if let tauri::RunEvent::Exit = event {
-                let _ = tauri::async_runtime::block_on(tokio::time::timeout(
-                    Duration::from_secs(2),
-                    usb::cleanup_all(),
-                ));
+        .run(|app, event| match event {
+            RunEvent::WindowEvent {
+                label,
+                event: WindowEvent::Destroyed,
+                ..
+            } if label == "main" => {
+                let state = app.state::<Mutex<DesktopState>>();
+                let mut state = state.lock().unwrap();
+                let reopen = state.keep_alive
+                    && matches!(state.window, DesktopWindow::Closing { reopen: true });
+                state.window = DesktopWindow::Closed;
+                drop(state);
+                if reopen {
+                    show_on_main(app);
+                }
             }
+            RunEvent::ExitRequested { code: None, api, .. } => {
+                // Wry requests an implicit exit after the last window is destroyed.
+                if app.state::<Mutex<DesktopState>>().lock().unwrap().keep_alive {
+                    api.prevent_exit();
+                }
+            }
+            RunEvent::Exit => {
+                let host = app.try_state::<Arc<Host>>().map(|host| host.inner().clone());
+                let _ = tauri::async_runtime::block_on(async {
+                    if let Some(host) = host {
+                        let _ = tokio::time::timeout(Duration::from_secs(2), host.shutdown()).await;
+                    }
+                    tokio::time::timeout(Duration::from_secs(2), usb::cleanup_all()).await
+                });
+            }
+            _ => {}
         });
     Ok(())
 }

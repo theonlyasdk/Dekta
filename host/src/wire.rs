@@ -55,6 +55,8 @@ pub enum Request {
 pub enum Action {
     Hotkey {
         keys: Vec<u16>,
+        #[serde(default)]
+        hold: bool,
     },
     Text {
         text: String,
@@ -74,16 +76,46 @@ pub enum Action {
         operation: VolumeOp,
         value: Option<f32>,
     },
-    MicMute,
+    MicMute {
+        #[serde(default)]
+        push_to_talk: bool,
+    },
+    MicVolume {
+        operation: VolumeOp,
+        value: Option<f32>,
+    },
     Output {
+        device: String,
+    },
+    Input {
         device: String,
     },
     Command {
         program: String,
         args: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cwd: Option<String>,
     },
     Window {
         operation: WindowOp,
+    },
+    Focus {
+        app: String,
+    },
+    Desktop {
+        operation: DesktopOp,
+    },
+    Clipboard {
+        text: String,
+    },
+    Brightness {
+        operation: VolumeOp,
+        value: Option<f32>,
+    },
+    Webhook {
+        url: String,
+        #[serde(default)]
+        method: WebhookMethod,
     },
     Power {
         operation: PowerOp,
@@ -107,7 +139,9 @@ operation!(MediaOp {
     PlayPause,
     Next,
     Previous,
-    Stop
+    Stop,
+    SeekForward,
+    SeekBackward
 });
 operation!(VolumeOp {
     Set,
@@ -119,9 +153,33 @@ operation!(WindowOp {
     Minimize,
     Maximize,
     Restore,
-    Close
+    Close,
+    AlwaysOnTop,
+    SnapLeft,
+    SnapRight
 });
-operation!(PowerOp { Lock, Sleep });
+operation!(DesktopOp {
+    Previous,
+    Next,
+    New
+});
+operation!(PowerOp {
+    Lock,
+    Sleep,
+    Restart,
+    Shutdown,
+    SignOut,
+    MonitorOff
+});
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum WebhookMethod {
+    #[default]
+    Get,
+    Post,
+    Put,
+}
 
 fn string(value: &str, max: usize) -> bool {
     !value.trim().is_empty() && value.chars().count() <= max && !value.contains('\0')
@@ -132,9 +190,35 @@ pub fn level(value: f32) -> bool {
 }
 
 impl Action {
+    pub fn is_holdable(&self) -> bool {
+        matches!(
+            self,
+            Self::Hotkey { hold: true, .. } | Self::MicMute { push_to_talk: true }
+        )
+    }
+
+    pub fn is_slider(&self) -> bool {
+        matches!(
+            self,
+            Self::Volume {
+                operation: VolumeOp::Set,
+                ..
+            } | Self::AppVolume {
+                operation: VolumeOp::Set,
+                ..
+            } | Self::MicVolume {
+                operation: VolumeOp::Set,
+                ..
+            } | Self::Brightness {
+                operation: VolumeOp::Set,
+                ..
+            }
+        )
+    }
+
     pub fn validate(&self, inside_sequence: bool) -> bool {
         match self {
-            Self::Hotkey { keys } => {
+            Self::Hotkey { keys, .. } => {
                 (1..=8).contains(&keys.len()) && keys.iter().all(|key| (1..=254).contains(key))
             }
             Self::Text { text } => text.encode_utf16().count() <= 2048 && !text.contains('\0'),
@@ -142,14 +226,23 @@ impl Action {
             Self::AppVolume { app, value, .. } => {
                 string(app, 260) && !app.contains(['/', '\\']) && value.is_none_or(level)
             }
-            Self::Volume { value, .. } => value.is_none_or(level),
-            Self::Output { device } => string(device, 512),
-            Self::Command { program, args } => {
+            Self::Volume { value, .. } | Self::MicVolume { value, .. } => value.is_none_or(level),
+            Self::Output { device } | Self::Input { device } => string(device, 512),
+            Self::Focus { app } => string(app, 260) && !app.contains(['/', '\\']),
+            Self::Clipboard { text } => text.encode_utf16().count() <= 8192 && !text.contains('\0'),
+            Self::Brightness { operation, value } => {
+                *operation != VolumeOp::Mute && value.is_none_or(level)
+            }
+            Self::Webhook { url, .. } => {
+                string(url, 2048) && (url.starts_with("http://") || url.starts_with("https://"))
+            }
+            Self::Command { program, args, cwd } => {
                 string(program, 2048)
                     && args.len() <= 32
                     && args
                         .iter()
                         .all(|arg| arg.chars().count() <= 2048 && !arg.contains('\0'))
+                    && cwd.as_deref().is_none_or(|dir| string(dir, 2048))
             }
             Self::Sequence { steps } => {
                 !inside_sequence
@@ -182,6 +275,14 @@ impl Action {
                 operation: VolumeOp::Set,
                 value,
                 ..
+            }
+            | Self::MicVolume {
+                operation: VolumeOp::Set,
+                value,
+            }
+            | Self::Brightness {
+                operation: VolumeOp::Set,
+                value,
             } => {
                 *value = Some(new_value);
                 self.validate(false)
@@ -195,10 +296,13 @@ impl Action {
 pub struct Audio {
     pub volume: Option<f32>,
     pub muted: Option<bool>,
+    pub mic_volume: Option<f32>,
     pub mic_muted: Option<bool>,
     pub paused: bool,
     pub output_id: Option<String>,
     pub outputs: Vec<Output>,
+    pub input_id: Option<String>,
+    pub inputs: Vec<Output>,
     pub apps: Vec<AppAudio>,
 }
 
@@ -230,6 +334,16 @@ pub struct Stats {
     pub cpu: Option<f32>,
     pub ram: Option<f32>,
     pub gpu: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cpu_temp_c: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub gpu_temp_c: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cpu_detail: Option<CpuDetail>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ram_detail: Option<RamDetail>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub gpu_adapters: Vec<GpuAdapterStats>,
     pub rx_bps: u64,
     pub tx_bps: u64,
     pub ram_used_bytes: u64,
@@ -241,11 +355,50 @@ pub struct Stats {
     pub session_rx_bytes: u64,
     pub session_tx_bytes: u64,
     pub cpu_cores: u32,
-    pub cpu_brand: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cpu_brand: Option<String>,
     pub swap_used_bytes: u64,
     pub swap_total_bytes: u64,
     pub gpu_engine: String,
-    pub disks: Vec<DiskInfo>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub disks: Option<Vec<DiskInfo>>,
+}
+
+#[derive(Clone, Default, PartialEq, Serialize)]
+pub struct CpuDetail {
+    pub physical_cores: Option<u32>,
+    pub logical_usage: Vec<f32>,
+    pub processes: Option<u32>,
+    pub threads: Option<u32>,
+    pub handles: Option<u32>,
+}
+
+#[derive(Clone, PartialEq, Serialize)]
+pub struct RamDetail {
+    pub available_bytes: u64,
+    pub system_cache_bytes: u64,
+    pub commit_used_bytes: u64,
+    pub commit_limit_bytes: u64,
+    pub commit_peak_bytes: u64,
+    pub paged_pool_bytes: u64,
+    pub nonpaged_pool_bytes: u64,
+}
+
+#[derive(Clone, Default, PartialEq, Serialize)]
+pub struct GpuAdapterStats {
+    pub name: String,
+    pub dedicated_total_bytes: u64,
+    pub dedicated_used_bytes: Option<u64>,
+    pub shared_total_bytes: u64,
+    pub shared_used_bytes: Option<u64>,
+    pub usage: Option<f32>,
+    pub engines: Vec<GpuEngineUsage>,
+}
+
+#[derive(Clone, PartialEq, Serialize)]
+pub struct GpuEngineUsage {
+    pub name: String,
+    pub usage: f32,
 }
 
 #[derive(Clone, Default, PartialEq, Serialize)]
@@ -264,7 +417,7 @@ pub enum Event {
         host_id: String,
     },
     State(Audio),
-    Stats(Stats),
+    Stats(Box<Stats>),
     NowPlaying(NowPlaying),
     ForegroundApp {
         name: String,
@@ -310,12 +463,12 @@ mod tests {
 
     #[test]
     fn hotkey_bounds() {
-        assert!(!Action::Hotkey { keys: vec![] }.validate(false));
-        assert!(Action::Hotkey { keys: vec![1, 254] }.validate(false));
-        assert!(Action::Hotkey { keys: vec![65; 8] }.validate(false));
-        assert!(!Action::Hotkey { keys: vec![65; 9] }.validate(false));
-        assert!(!Action::Hotkey { keys: vec![0] }.validate(false));
-        assert!(!Action::Hotkey { keys: vec![255] }.validate(false));
+        assert!(!Action::Hotkey { keys: vec![], hold: false }.validate(false));
+        assert!(Action::Hotkey { keys: vec![1, 254], hold: false }.validate(false));
+        assert!(Action::Hotkey { keys: vec![65; 8], hold: true }.validate(false));
+        assert!(!Action::Hotkey { keys: vec![65; 9], hold: false }.validate(false));
+        assert!(!Action::Hotkey { keys: vec![0], hold: false }.validate(false));
+        assert!(!Action::Hotkey { keys: vec![255], hold: false }.validate(false));
     }
 
     #[test]
@@ -441,7 +594,7 @@ mod tests {
         assert!(set_vol.slider(0.75));
         assert!(!set_vol.slider(1.5));
 
-        let mut mute = Action::MicMute;
+        let mut mute = Action::MicMute { push_to_talk: false };
         assert!(!mute.slider(0.5));
     }
 
@@ -450,26 +603,37 @@ mod tests {
         assert!(Action::Command {
             program: "cmd".into(),
             args: vec!["/c".into(), "echo".into()],
+            cwd: Some("C:\\Windows".into()),
+        }
+        .validate(false));
+        assert!(!Action::Command {
+            program: "cmd".into(),
+            args: vec![],
+            cwd: Some("  ".into()),
         }
         .validate(false));
         assert!(!Action::Command {
             program: "  ".into(),
             args: vec![],
+            cwd: None,
         }
         .validate(false));
         assert!(!Action::Command {
             program: "cmd".into(),
             args: vec!["arg".into(); 33],
+            cwd: None,
         }
         .validate(false));
         assert!(!Action::Command {
             program: "cmd".into(),
             args: vec!["bad\0arg".into()],
+            cwd: None,
         }
         .validate(false));
         assert!(!Action::Command {
             program: "cmd".into(),
             args: vec!["x".repeat(2049)],
+            cwd: None,
         }
         .validate(false));
     }
@@ -484,14 +648,14 @@ mod tests {
         // Empty and oversized sequences are rejected.
         assert!(!Action::Sequence { steps: vec![] }.validate(false));
         assert!(!Action::Sequence {
-            steps: vec![Action::MicMute; 33],
+            steps: vec![Action::MicMute { push_to_talk: false }; 33],
         }
         .validate(false));
 
         // Nested sequences are rejected.
         assert!(!Action::Sequence {
             steps: vec![Action::Sequence {
-                steps: vec![Action::MicMute],
+                steps: vec![Action::MicMute { push_to_talk: false }],
             }],
         }
         .validate(false));
@@ -524,5 +688,60 @@ mod tests {
         assert!(!valid_id(&"a".repeat(65)));
         assert!(!valid_id("bad id"));
         assert!(!valid_id("bad/id"));
+    }
+
+    #[test]
+    fn new_actions_validation() {
+        assert!(Action::MicVolume {
+            operation: VolumeOp::Set,
+            value: Some(0.5),
+        }
+        .validate(false));
+        assert!(!Action::MicVolume {
+            operation: VolumeOp::Set,
+            value: Some(1.5),
+        }
+        .validate(false));
+        assert!(Action::Input {
+            device: "mic-1".into(),
+        }
+        .validate(false));
+        assert!(!Action::Input { device: "".into() }.validate(false));
+        assert!(Action::Focus {
+            app: "obs64.exe".into(),
+        }
+        .validate(false));
+        assert!(!Action::Focus {
+            app: "dir/obs64.exe".into(),
+        }
+        .validate(false));
+        assert!(Action::Clipboard {
+            text: "hello\nworld".into(),
+        }
+        .validate(false));
+        assert!(!Action::Clipboard {
+            text: "a\0b".into(),
+        }
+        .validate(false));
+        assert!(Action::Brightness {
+            operation: VolumeOp::Set,
+            value: Some(0.8),
+        }
+        .validate(false));
+        assert!(!Action::Brightness {
+            operation: VolumeOp::Mute,
+            value: None,
+        }
+        .validate(false));
+        assert!(Action::Webhook {
+            url: "http://127.0.0.1:8080/hook".into(),
+            method: WebhookMethod::Post,
+        }
+        .validate(false));
+        assert!(!Action::Webhook {
+            url: "ftp://example.com".into(),
+            method: WebhookMethod::Get,
+        }
+        .validate(false));
     }
 }

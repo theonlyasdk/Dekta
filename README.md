@@ -69,6 +69,10 @@ Push-Location android
 Pop-Location
 ```
 
+### CPU and GPU temperatures
+
+Dekta reads GPU temperature directly from supported NVIDIA drivers. CPU temperatures and other supported GPU sensors are read from the local WMI data published by [LibreHardwareMonitor](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor). Keep it running with CPU or GPU sensors enabled for the readings you want. Tiles show a dash when a sensor reading is unavailable.
+
 ## Pairing
 
 1. Launch **Dekta** on Windows (it runs in the system tray).

@@ -3,6 +3,7 @@ package app.dekta
 import android.graphics.BitmapFactory
 import android.os.SystemClock
 import android.util.Base64
+import android.util.LruCache
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateDpAsState
@@ -21,6 +22,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
@@ -66,6 +68,8 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
 import java.time.LocalDateTime
 import java.time.ZoneId
@@ -110,11 +114,25 @@ val Glyph.vector: ImageVector get() = when (this) {
     Glyph.Image -> Icons.Rounded.Image
 }
 
+private val decodedImageCache = object : LruCache<String, androidx.compose.ui.graphics.ImageBitmap>(16 * 1024 * 1024) {
+    override fun sizeOf(key: String, value: androidx.compose.ui.graphics.ImageBitmap): Int =
+        value.width * value.height * 4
+}
+
 @Composable
 internal fun DecodedImage(data: String?, modifier: Modifier, description: String? = null) {
-    val bitmap by produceState<androidx.compose.ui.graphics.ImageBitmap?>(null, data) {
-        value = null
-        if (data != null) value = withContext(Dispatchers.IO) {
+    val cached = remember(data) { data?.let { decodedImageCache.get(it) } }
+    val bitmap by produceState<androidx.compose.ui.graphics.ImageBitmap?>(cached, data) {
+        if (data == null) {
+            value = null
+            return@produceState
+        }
+        val hit = decodedImageCache.get(data)
+        if (hit != null) {
+            value = hit
+            return@produceState
+        }
+        value = withContext(Dispatchers.IO) {
             runCatching {
                 val bytes = Base64.decode(data, Base64.DEFAULT)
                 val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
@@ -123,7 +141,9 @@ internal fun DecodedImage(data: String?, modifier: Modifier, description: String
                 while (bounds.outWidth / sample > 384 || bounds.outHeight / sample > 384) sample *= 2
                 BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = sample })
                     ?.asImageBitmap()
-            }.getOrNull()
+            }.getOrNull()?.also { decoded ->
+                decodedImageCache.put(data, decoded)
+            }
         }
     }
     bitmap?.let { Image(it, description, modifier.clip(RoundedCornerShape(12.dp)), contentScale = ContentScale.Crop) }
@@ -162,16 +182,19 @@ internal fun TileLabel(
 private fun Event.State.application(name: String) = apps.firstOrNull { it.app.equals(name, true) }
 
 fun Event.State.toggleState(action: Action?): Boolean? = when (action) {
-    Action.MicMute -> micMuted
+    is Action.MicMute -> micMuted
     is Action.Volume -> if (action.operation == VolumeOperation.Mute) muted else null
+    is Action.MicVolume -> if (action.operation == VolumeOperation.Mute) micMuted else null
     is Action.AppVolume -> if (action.operation == VolumeOperation.Mute) application(action.app)?.muted else null
     is Action.Output -> outputId?.let { it == action.device }
+    is Action.Input -> inputId?.let { it == action.device }
     else -> null
 }
 
 fun Action?.hasToggleFeedback(): Boolean = when (this) {
-    Action.MicMute, is Action.Output -> true
+    is Action.MicMute, is Action.Output, is Action.Input -> true
     is Action.Volume -> operation == VolumeOperation.Mute
+    is Action.MicVolume -> operation == VolumeOperation.Mute
     is Action.AppVolume -> operation == VolumeOperation.Mute
     else -> false
 }
@@ -179,6 +202,7 @@ fun Action?.hasToggleFeedback(): Boolean = when (this) {
 internal fun Event.State.faderValue(action: Action?): Float? = when (action) {
     is Action.AppVolume -> application(action.app)?.volume
     is Action.Volume -> volume
+    is Action.MicVolume -> micVolume
     else -> null
 }
 
@@ -196,15 +220,17 @@ fun DeckTile(
     click: () -> Unit,
     longClick: (() -> Unit)? = null,
     onInspect: (() -> Unit)? = null,
+    preview: Boolean = false,
     feedback: () -> Unit,
 ) {
     val isAddTile = tile.id == ADD_TILE
     val isBackTile = tile.id == BACK_TILE
     val isInstrumentKind = tile.kind in setOf(TileKind.Fader, TileKind.Knob, TileKind.Meter, TileKind.Clock, TileKind.NowPlaying)
-    val interactiveFader = !editing && (tile.kind == TileKind.Fader || tile.kind == TileKind.Knob)
+    val interactiveFader = !editing && !preview && (tile.kind == TileKind.Fader || tile.kind == TileKind.Knob)
     val motion = rememberMotionEnabled()
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
+    var heldPressed by remember { mutableStateOf(false) }
     var adjusting by remember { mutableStateOf(false) }
 
     val editT by rememberParallelFloat(
@@ -212,9 +238,9 @@ fun DeckTile(
         spec = if (motion) spring(dampingRatio = 0.84f, stiffness = 440f) else snap(),
     )
     val pressT by rememberParallelFloat(
-        target = if (pressed) 1f else 0f,
+        target = if (pressed || heldPressed) 1f else 0f,
         spec = if (motion) {
-            if (pressed) spring(dampingRatio = 0.70f, stiffness = 680f)
+            if (pressed || heldPressed) spring(dampingRatio = 0.70f, stiffness = 680f)
             else spring(dampingRatio = 0.62f, stiffness = 440f)
         } else snap(),
     )
@@ -224,60 +250,45 @@ fun DeckTile(
     )
 
     val remoteToggle = if (tile.kind == TileKind.Toggle && tile.action.hasToggleFeedback()) {
-        val audio by connection.audio.collectAsStateWithLifecycle()
-        audio.toggleState(tile.action) ?: false
+        val toggleFlow = remember(connection, tile.action) {
+            connection.audio.map { it.toggleState(tile.action) ?: false }.distinctUntilChanged()
+        }
+        val state by toggleFlow.collectAsStateWithLifecycle(
+            initialValue = connection.audio.value.toggleState(tile.action) ?: false,
+        )
+        state
     } else localToggle
     val toggleT by rememberParallelFloat(
         target = if (remoteToggle) 1f else 0f,
         spec = if (motion) spring(dampingRatio = 0.78f, stiffness = 500f) else snap(),
     )
 
+    val tokens = LocalDektaColors.current
     val palette = tile.tint.palette()
-    val offContainer = MaterialTheme.colorScheme.surfaceContainer
-    val offContent = MaterialTheme.colorScheme.onSurfaceVariant
+    val offContainer = lerp(tokens.surface, palette.container, 0.34f)
+    val instrumentContainer = lerp(tokens.surface, palette.container, 0.66f)
+    val offContent = tokens.onSurfaceVariant
 
-    val normalContainer = when {
+    val containerColor = when {
         isAddTile -> offContainer
-        isBackTile -> MaterialTheme.colorScheme.secondaryContainer
-        isInstrumentKind -> offContainer
+        isBackTile -> tokens.accentContainer
+        isInstrumentKind -> instrumentContainer
         tile.kind == TileKind.Toggle -> lerp(offContainer, palette.container, toggleT.coerceIn(0f, 1f))
         else -> palette.container
     }
-    val normalContent = when {
-        isAddTile -> MaterialTheme.colorScheme.primary
-        isBackTile -> MaterialTheme.colorScheme.onSecondaryContainer
-        isInstrumentKind -> MaterialTheme.colorScheme.onSurface
+    val contentColor = when {
+        isAddTile -> tokens.accent
+        isBackTile -> tokens.accent
+        isInstrumentKind -> tokens.onSurface
         tile.kind == TileKind.Toggle -> lerp(offContent, palette.onContainer, toggleT.coerceIn(0f, 1f))
         else -> palette.onContainer
     }
-    val editContainer = when {
-        isAddTile -> offContainer
-        isBackTile -> MaterialTheme.colorScheme.secondaryContainer
-        tile.kind == TileKind.Toggle -> lerp(offContainer, palette.container, toggleT.coerceIn(0f, 1f))
-        else -> palette.container
-    }
-    val editContent = when {
-        isAddTile -> MaterialTheme.colorScheme.primary
-        isBackTile -> MaterialTheme.colorScheme.onSecondaryContainer
-        tile.kind == TileKind.Toggle -> lerp(offContent, palette.onContainer, toggleT.coerceIn(0f, 1f))
-        else -> palette.onContainer
-    }
-
-    // Color morphs at the exact same spring fraction as handles and widget crossfade
-    val containerColor = lerp(normalContainer, editContainer, editT.coerceIn(0f, 1f))
-    val contentColor = lerp(normalContent, editContent, editT.coerceIn(0f, 1f))
-
-    val baseCorner = cornerRadiusDp.coerceIn(6, 36).dp
-    val pressedCorner = (cornerRadiusDp * 0.56f).coerceAtLeast(6f).dp
-    val animatedCorner = lerpDp(
-        lerpDp(baseCorner, pressedCorner, pressT.coerceIn(0f, 1f)),
-        baseCorner + 2.dp,
-        dragT.coerceIn(0f, 1f),
-    )
-    val scale = (1f - 0.015f * pressT - (if (adjusting) 0.015f else 0f)) * (1f + 0.09f * dragT)
-    val contentScale = 1f - 0.09f * pressT
-    val pressDimAlpha = 0.20f * pressT.coerceIn(0f, 1f)
-    val dragElevation = lerpDp(if (isAddTile) 0.dp else 2.dp, 24.dp, dragT.coerceIn(0f, 1f))
+    val baseCorner = if (isInstrumentKind) DektaRadii.card else cornerRadiusDp.coerceIn(6, 24).dp
+    val pressedCorner = (baseCorner.value * 0.75f).coerceAtLeast(6f).dp
+    val animatedCorner = lerpDp(baseCorner, pressedCorner, pressT.coerceIn(0f, 1f))
+    val scale = (1f - 0.015f * pressT - (if (adjusting) 0.015f else 0f)) * (1f + 0.04f * dragT)
+    val contentScale = 1f - 0.04f * pressT
+    val pressDimAlpha = 0.08f * pressT.coerceIn(0f, 1f)
     val tileShape = RoundedCornerShape(animatedCorner)
 
     Surface(
@@ -285,27 +296,31 @@ fun DeckTile(
             .graphicsLayer {
                 scaleX = scale
                 scaleY = scale
-            }
-            .then(
-                if (dragT > 0.01f) {
-                    Modifier.shadow(
-                        elevation = dragElevation,
-                        shape = tileShape,
-                        ambientColor = palette.accent.copy(alpha = 0.55f * dragT.coerceIn(0f, 1f)),
-                        spotColor = palette.accent.copy(alpha = 0.72f * dragT.coerceIn(0f, 1f)),
-                    )
-                } else {
-                    Modifier
-                }
-            ),
+            },
         shape = tileShape,
         color = containerColor,
         contentColor = contentColor,
-        tonalElevation = lerpDp(0.dp, 8.dp, dragT.coerceIn(0f, 1f)),
-        shadowElevation = dragElevation,
+        tonalElevation = 0.dp,
+        shadowElevation = 0.dp,
     ) {
+        val holdableAction = if (!editing && !preview && tile.kind == TileKind.Button) tile.action?.takeIf { it.isHoldable() } else null
         val clickableModifier = if (interactiveFader) {
             Modifier
+        } else if (holdableAction != null) {
+            Modifier.pointerInput(tile.id, holdableAction) {
+                awaitEachGesture {
+                    awaitFirstDown(requireUnconsumed = false)
+                    heldPressed = true
+                    feedback()
+                    connection.sendPress(tile.id, holdableAction)
+                    try {
+                        waitForUpOrCancellation()
+                    } finally {
+                        heldPressed = false
+                        connection.sendRelease(tile.id)
+                    }
+                }
+            }
         } else {
             Modifier.combinedClickable(
                 interactionSource = interaction,
@@ -403,11 +418,11 @@ fun DeckTile(
                                     feedback,
                                     { adjusting = it },
                                     longClick ?: {},
-                                    interactive = !editing,
+                                    interactive = !editing && !preview,
                                 )
                                 TileKind.Meter -> Meter(tile, palette, connection)
                                 TileKind.Clock -> Clock(tile, palette, showLabels)
-                                TileKind.NowPlaying -> Media(tile, palette, connection, onInspect = if (!editing) onInspect else null)
+                                TileKind.NowPlaying -> Media(tile, palette, connection, onInspect = if (!editing && !preview) onInspect else null)
                                 else -> Unit
                             }
                         }
@@ -435,11 +450,13 @@ fun DeckTile(
                     val tall = tile.rows >= 2
                     val needAudio = !isAddTile && !isBackTile &&
                         (tile.kind == TileKind.Toggle || tile.action is Action.Output)
-                    val audioState = if (needAudio) {
-                        connection.audio.collectAsStateWithLifecycle().value
-                    } else null
                     val detailText = if (!isAddTile && !isBackTile) {
-                        tileDetailSubtitle(tile, audioState, localToggle, pageNames, wide = wide, tall = tall)
+                        if (needAudio) {
+                            val audioState by connection.audio.collectAsStateWithLifecycle()
+                            tileDetailSubtitle(tile, audioState, localToggle, pageNames, wide = wide, tall = tall)
+                        } else {
+                            tileDetailSubtitle(tile, null, localToggle, pageNames, wide = wide, tall = tall)
+                        }
                     } else null
                     val showDetail = showLabels &&
                         detailText != null &&
@@ -538,14 +555,17 @@ internal fun tileDetailSubtitle(
     TileKind.Toggle -> {
         val active = if (tile.action.hasToggleFeedback()) audio?.toggleState(tile.action) == true else localToggle
         val stateLabel = when (tile.action) {
-            Action.MicMute -> if (active) "Muted" else "Live"
+            is Action.MicMute -> if (active) "Muted" else "Live"
             is Action.Volume -> if (tile.action.operation == VolumeOperation.Mute) {
                 if (active) "Muted" else "Active"
+            } else if (active) "On" else "Off"
+            is Action.MicVolume -> if (tile.action.operation == VolumeOperation.Mute) {
+                if (active) "Muted" else "Live"
             } else if (active) "On" else "Off"
             is Action.AppVolume -> if (tile.action.operation == VolumeOperation.Mute) {
                 if (active) "Muted" else "Active"
             } else if (active) "On" else "Off"
-            is Action.Output -> if (active) "Selected" else actionSummary(tile.action, audio)
+            is Action.Output, is Action.Input -> if (active) "Selected" else actionSummary(tile.action, audio)
             else -> if (active) "On" else "Off"
         }
         if (wide || tall) {
@@ -574,6 +594,8 @@ private fun actionSummary(action: Action?, audio: Event.State?): String? = when 
         MediaOperation.Next -> "Next track"
         MediaOperation.Previous -> "Previous"
         MediaOperation.Stop -> "Stop"
+        MediaOperation.SeekForward -> "Seek +10s"
+        MediaOperation.SeekBackward -> "Seek −10s"
     }
     is Action.Volume -> when (action.operation) {
         VolumeOperation.Up -> "Vol +${((action.value ?: 0.05f) * 100).roundToInt()}%"
@@ -581,11 +603,27 @@ private fun actionSummary(action: Action?, audio: Event.State?): String? = when 
         VolumeOperation.Mute -> "Master mute"
         VolumeOperation.Set -> "Set ${((action.value ?: 0f) * 100).roundToInt()}%"
     }
+    is Action.MicVolume -> when (action.operation) {
+        VolumeOperation.Up -> "Mic +${((action.value ?: 0.05f) * 100).roundToInt()}%"
+        VolumeOperation.Down -> "Mic −${((action.value ?: 0.05f) * 100).roundToInt()}%"
+        VolumeOperation.Mute -> "Mic mute"
+        VolumeOperation.Set -> "Mic ${((action.value ?: 0f) * 100).roundToInt()}%"
+    }
     is Action.AppVolume -> action.app
-    Action.MicMute -> "Mic mute"
+    is Action.MicMute -> if (action.pushToTalk) "Push-to-talk" else "Mic mute"
     is Action.Output -> audio?.outputs?.firstOrNull { it.id == action.device }?.name ?: "Audio output"
+    is Action.Input -> audio?.inputs?.firstOrNull { it.id == action.device }?.name ?: "Audio input"
     is Action.Command -> action.program.trim().substringAfterLast('\\').substringAfterLast('/')
     is Action.Window -> "${action.operation.name} window"
+    is Action.Focus -> "Focus ${action.app}"
+    is Action.Desktop -> "${action.operation.name} desktop"
+    is Action.Clipboard -> "Copy “${action.text.trim().take(16)}”"
+    is Action.Brightness -> when (action.operation) {
+        VolumeOperation.Up -> "Bright +${((action.value ?: 0.05f) * 100).roundToInt()}%"
+        VolumeOperation.Down -> "Bright −${((action.value ?: 0.05f) * 100).roundToInt()}%"
+        else -> "Brightness"
+    }
+    is Action.Webhook -> "${action.method.name} webhook"
     is Action.Power -> "${action.operation.name} PC"
     is Action.Sequence -> "${action.steps.size} ${if (action.steps.size == 1) "step" else "steps"}"
     is Action.Delay -> "${action.ms} ms"
